@@ -31,3 +31,4 @@
 {"type":"evidence-confirmed","at":"2026-11-15T07:56:34.820Z","evidence_id":"d03516cf-8a3d-4534-a4da-6cd89369fc61","approval_id":"b3b99eed-c8b4-44ff-9672-1b7d62c64cb7","worktree_hash":"git-tree:aa90fe02ca551f6aec2f0dc628c7ea31dd06d541","actor":"zhangniuniu"}
 {"type":"task-done","at":"2026-11-15T07:56:51.807Z","task":"T3","approval_id":"b3b99eed-c8b4-44ff-9672-1b7d62c64cb7","worktree_hash":"git-tree:aa90fe02ca551f6aec2f0dc628c7ea31dd06d541"}
 {"type":"task-done","at":"2026-11-15T07:56:55.096Z","task":"T4","approval_id":"b3b99eed-c8b4-44ff-9672-1b7d62c64cb7","worktree_hash":"git-tree:aa90fe02ca551f6aec2f0dc628c7ea31dd06d541"}
+{"type":"archived","at":"2026-11-15T08:03:03.185Z","actor":"zhangniuniu"}
