@@ -115,17 +115,21 @@ tasks: []
   'specs/.gitkeep': '',
 };
 
-export function newChange(root: string, id: string | undefined, schema = 2): string[] {
+/** lite：轻量变更，即 v1 格式（验收条件是字符串、不录证据）且不生成 design.md */
+export function newChange(root: string, id: string | undefined, schema = 2, lite = false): string[] {
   requireInit(root);
   if (!id || !CHANGE_ID.test(id) || id === 'archive') {
     throw new DevflowError(`变更 ID 无效：${id ?? '（缺失）'}`, '用小写字母、数字和连字符，例如 tenon new 2026-11-06-role-access');
   }
   if (![1, 2].includes(schema)) throw new DevflowError('schema 必须为 1 或 2');
+  if (lite && schema !== 1) throw new DevflowError('--lite 只能生成 v1 格式，不能与 --schema 2 同用');
   const dir = changeDir(root, id);
   if (existsSync(dir)) throw new DevflowError(`变更已存在：${id}`);
-  for (const [rel, content] of Object.entries(CHANGE_FILES)) {
+  const files = Object.keys(CHANGE_FILES).filter((rel) => !(lite && rel === 'design.md'));
+  for (const rel of files) {
+    const content = CHANGE_FILES[rel];
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     writeFileSync(join(dir, rel), schema === 2 && ['change.yaml', 'tasks.yaml'].includes(rel) ? content.replace('schema_version: 1', `schema_version: 2${rel === 'change.yaml' ? '\nmin_cli_version: 0.2.0' : ''}`) : content);
   }
-  return Object.keys(CHANGE_FILES).map((f) => `${dfOf(root)}/changes/${id}/${f}`);
+  return files.map((f) => `${dfOf(root)}/changes/${id}/${f}`);
 }

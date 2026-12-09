@@ -62,17 +62,20 @@ test('init 与 update：先选择任务模式，完整 Tenon 才进入阶段流�
     for (const file of ['AGENTS.md', 'CLAUDE.md']) {
       const entry = read(dir, file);
       assert.ok(entry.indexOf('工作流选择') < entry.indexOf('阶段与会话'), file);
-      assert.match(entry, /只询问一次.*“直接修改”“简短方案确认”“完整 Tenon”/);
+      assert.match(entry, /只询问一次.*“直接修改”“轻量 Tenon”“完整 Tenon”/);
+      assert.match(entry, /推荐规则：.*拿不准时推荐更重的一档/);
+      assert.match(entry, /`tenon new <id> --lite`/);
       assert.match(entry, /等待用户回答后执行所选模式/);
       assert.match(entry, /选择按任务沿用.*局部修正和验证重试继续当前模式/);
       assert.match(entry, /明确调用 `tenon-propose`、`tenon-apply`，都视为已选择对应模式/);
-      assert.match(entry, /阶段与会话。完整 Tenon 模式下/);
+      assert.doesNotMatch(entry, /简短方案/);
+      assert.match(entry, /阶段与会话。只用于完整 Tenon：默认在当前会话接着做下一阶段/);
       assert.match(entry, /跨阶段交接消息带上已选模式与变更 ID/);
     }
     for (const base of ['.agents/skills', '.claude/skills']) {
       for (const skill of ['tenon-propose', 'tenon-apply']) {
         const text = read(dir, `${base}/${skill}/SKILL.md`);
-        assert.match(text, /description: 用户已选择完整 Tenon 流程/);
+        assert.match(text, /description: 用户已选择轻量或完整 Tenon 流程/);
         assert.match(text, /先按入口说明确认工作流选择/);
       }
     }

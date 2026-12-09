@@ -328,3 +328,29 @@ test('code_roots：代码哈希只算声明的仓库；兄弟仓库改动使验�
   assert.match(messages, /backend 不是 Git 仓库的根目录/); // 仓库的子目录不算
   assert.throws(() => worktreeHash(dir), /code_roots 中的 \.\.\/no-such-repo/);
 });
+
+test('轻量变更：new --lite 不生成 design.md，填写后同一套命令走到归档', () => {
+  const dir = makeRepo();
+  setVerify(dir, [{ name: 'ok', run: 'true' }]);
+  const id = '2026-12-09-lite';
+  const r = cli(dir, 'new', id, '--lite', '--json');
+  assert.equal(r.status, 0, r.stderr);
+  const base = `.tenon/changes/${id}`;
+  assert.deepEqual(JSON.parse(r.stdout).files, [`${base}/change.yaml`, `${base}/proposal.md`, `${base}/tasks.yaml`, `${base}/specs/.gitkeep`]);
+  assert.match(readFileSync(join(dir, base, 'change.yaml'), 'utf8'), /^schema_version: 1$/m);
+  assert.match(cli(dir, 'new', 'x-lite', '--lite', '--schema', '2').stderr, /--lite 只能生成 v1 格式/);
+
+  write(dir, `${base}/change.yaml`, 'schema_version: 1\ntitle: 禁用接口加权限\naffected_paths:\n  - backend/**\nsummary:\n  - 非 ADMIN 调用返回 403\n');
+  write(dir, `${base}/proposal.md`, '# 提案\n\n## 为什么\n\n- 普通用户能禁用他人\n');
+  write(dir, `${base}/tasks.yaml`, 'schema_version: 1\ntasks:\n  - id: T1\n    title: 接口加判断\n    acceptance: [USER 调用返回 403]\n');
+  write(dir, `${base}/specs/auth/spec.md`, DELTA_ADD);
+  assert.equal(cli(dir, 'validate', id).status, 0);
+  approve(dir, id);
+  applyStart(dir, id);
+  write(dir, 'backend/src/Auth.java', 'class Auth { /* 403 */ }\n');
+  taskDone(dir, id, 'T1');
+  assert.equal(status(dir, id), 'ready_to_archive');
+  commit(dir, 'code', true);
+  archive(dir, id);
+  assert.match(readFileSync(join(dir, '.tenon/specs/auth/spec.md'), 'utf8'), /用户列表需要 ADMIN/);
+});

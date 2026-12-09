@@ -51,11 +51,11 @@ const HELP = `tenon ${VERSION}
                        并为 Agent 生成技能与入口片段（默认：检测到的 Agent；
                        一个都没检测到时 claude,codex）
   update [--agents]    重新生成 Agent 文件（默认：已安装过的 Agent）
-  new <id>             生成变更目录骨架
+  new <id> [--lite]    生成变更目录骨架；--lite 为轻量变更（不写 design、不录证据）
   wiki lint            校验知识页的引用、链接与是否过期
   req render <目录> [-o f]  把需求目录（<数据目录>/requirements/<章节>/）渲染成离线 html
-  session <阶段> [目标]  给出该阶段新会话要用的模型、档位、标题、分组和首条消息（阶段：intake propose apply scan rescue）
                        （默认 <数据目录>/runtime/rendered/requirements/<章节>.html）
+  session <阶段> [目标]  给出该阶段新会话要用的模型、档位、标题、分组和首条消息（阶段：intake propose apply scan rescue）
   validate <id>        校验变更文件是否齐全、格式正确
   status [id] [--all]  显示变更的派生状态；--all 同时列出已归档的变更
   render <id> [-o f]   从被审文件生成离线审查页（默认 <数据目录>/runtime/rendered/<id>.html）
@@ -79,7 +79,7 @@ const { values: opts, positionals } = parseArgs({
     json: { type: 'boolean' }, staged: { type: 'boolean' }, agents: { type: 'string' }, hash: { type: 'string' }, out: { type: 'string', short: 'o' },
     start: { type: 'boolean' }, all: { type: 'boolean' }, timeout: { type: 'string' }, version: { type: 'boolean', short: 'v' },
     'tool-version': { type: 'string' }, file: { type: 'string' }, schema: { type: 'string' }, since: { type: 'string' }, before: { type: 'string' }, off: { type: 'boolean' }, on: { type: 'boolean' }, suite: { type: 'string' }, report: { type: 'string' },
-    project: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    project: { type: 'string' }, lite: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   },
 });
 const [cmd, arg] = positionals;
@@ -271,7 +271,7 @@ async function dispatch(): Promise<number> {
       return 0;
     }
     case 'new': {
-      const files = newChange(root, arg, opts.schema === undefined ? 2 : Number(opts.schema));
+      const files = newChange(root, arg, opts.schema === undefined ? (opts.lite ? 1 : 2) : Number(opts.schema), opts.lite);
       if (opts.json) console.log(JSON.stringify({ files }, null, 2));
       else {
         for (const f of files) console.log(`+ ${f}`);

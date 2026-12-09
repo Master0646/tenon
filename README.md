@@ -1,6 +1,6 @@
 # Tenon
 
-嵌入现有 AI 编码 Agent（Claude Code、Codex）使用的软件工程内核。每个新任务由你选择直接修改、简短方案确认或完整 Tenon 流程，完整流程将方案、批准、验证和项目知识留在仓库里，换一个会话也能接着做。
+嵌入现有 AI 编码 Agent（Claude Code、Codex）使用的软件工程内核。每个新任务由你选择直接修改、轻量 Tenon 或完整 Tenon 流程；后两种把方案、批准、验证和规范留在仓库里，换一个会话也能接着做。
 
 Tenon 自己不调用任何模型。读代码、写方案、写代码由你已有的 Agent 完成；`tenon` 命令只做确定性的事：校验格式、绑定批准哈希、判定状态、运行验证命令、合并规范、渲染审查页、在提交时把关。
 
@@ -59,11 +59,13 @@ tenon --version
 
 | 模式 | 处理方式 |
 | --- | --- |
-| 直接修改 | 当前会话完成修改、验证，交付 diff 和结果 |
-| 简短方案确认 | 当前会话说明范围、做法和验收方式，你确认后修改、验证 |
-| 完整 Tenon | 提案、人工审批、按阶段实现与验证、归档 |
+| 模式 | 处理方式 | 适合 |
+| --- | --- | --- |
+| 直接修改 | 当前会话完成修改、验证，交付 diff 和结果；不留 Tenon 记录 | 文档、注释、样式，不改对外行为的单点修复 |
+| 轻量 Tenon | 一个会话做完：只写 proposal 和 tasks（`tenon new <id> --lite`），改了对外行为再加规范增量；你批准一次、归档一次，归档时运行检查并合并规范 | 一两个模块内的行为修改，不动数据结构、权限和对外接口 |
+| 完整 Tenon | 再加 design 与逐条验收证据，可按阶段换会话 | 跨模块，改数据结构、权限、对外接口，或需求来自需求文档 |
 
-你也可以直接说“直接改”“先给简短方案”或“用 Tenon”，Agent 会采用对应模式。同一任务的后续修正沿用选择，新任务重新选择，纯问答和只读调查直接回答。明确调用 `tenon-propose`、`tenon-apply` 表示选择完整 Tenon。
+你也可以直接说“直接改”“轻量”或“用完整 Tenon”，Agent 会采用对应模式。同一任务的后续修正沿用选择，新任务重新选择，纯问答和只读调查直接回答。只调用 `tenon-propose` 而没说轻量还是完整时，Agent 按上表推荐一档并告诉你。
 
 ## 五分钟上手
 
@@ -104,7 +106,7 @@ tenon init
 | `tenon init [--agents claude,codex]` | 初始化 `.tenon/`、hook 与 Agent 文件 |
 | `tenon update [--agents …]` | 升级 tenon 后重新生成 Agent 文件 |
 | `tenon doctor` | 自检，并给出修复命令 |
-| `tenon new <id>` | 生成变更目录骨架 |
+| `tenon new <id> [--lite]` | 生成变更目录骨架；`--lite` 生成轻量变更（v1 格式，没有 design.md，不录证据） |
 | `tenon validate <id>` | 校验变更文件、对当前规范做合并试算，并检查审查页写法与图语法 |
 | `tenon render <id> [-o 文件]` | 生成离线审查页 |
 | `tenon status [id] [--all]` | 显示派生状态与任务进度，行尾标出轮到谁（待你批准、待你验收归档，或 Agent 进行中）；`--json` 带 `todo` 字段；`--all` 同时列出已归档的变更 |
@@ -151,7 +153,7 @@ tenon init
 
 ## 0.2.0：证据与持续改进
 
-新建变更默认为 v2，change.yaml 使用 schema_version: 2 和 min_cli_version: 0.2.0；tasks.yaml 同为 v2。旧 v1 可继续使用，`tenon new <id> --schema 1` 可显式创建旧格式；v1 重新批准后旧任务完成记录不再计数。
+新建变更默认为 v2，change.yaml 使用 schema_version: 2 和 min_cli_version: 0.2.0；tasks.yaml 同为 v2。v1 格式继续支持，轻量变更就是 v1 格式（`tenon new <id> --lite`，不生成 design.md），`tenon new <id> --schema 1` 可显式创建带 design.md 的 v1；v1 重新批准后旧任务完成记录不再计数。
 
 v2 每个任务的 acceptance 是至少一个 `{id, text, method, check?}` 对象；id 在变更内唯一，method 为 automated/manual，自动项的 check 引用 project.yaml 已声明的 verify.name。只有固定 execution.md 实施笔记不参与批准哈希，其他契约修改仍需重批。
 
