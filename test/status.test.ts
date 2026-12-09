@@ -62,7 +62,7 @@ test('批准后有提交改动影响路径 → rebase_required；改其他路径
   assert.equal(status(dir), 'approved');
 });
 
-test('开工 → 验证 → 任务完成 → ready_to_archive；验证后改代码需重新验证', () => {
+test('开工 → 任务完成 → ready_to_archive；之后改代码不退回，旧的 verified 事件不影响状态', () => {
   const dir = makeRepo();
   writeChange(dir, ID);
   approve(dir, ID);
@@ -70,28 +70,19 @@ test('开工 → 验证 → 任务完成 → ready_to_archive；验证后改代�
   assert.equal(status(dir), 'applying');
 
   write(dir, 'backend/src/Role.java', 'enum Role { ADMIN }\n');
-  const verified = (result: 'pass' | 'fail' | 'unknown') =>
-    addEvent(dir, ID, { type: 'verified', at: at(), diff_hash: worktreeHash(dir), result, checks: [] });
-
-  verified('fail');
-  assert.equal(status(dir), 'needs_fix');
-  verified('unknown');
-  assert.equal(status(dir), 'needs_fix'); // unknown 不算通过
-
-  verified('pass');
+  // 旧版本留下的 verified 事件仍可读，但不再参与状态推导
+  addEvent(dir, ID, { type: 'verified', at: at(), diff_hash: worktreeHash(dir), result: 'fail', checks: [] });
   assert.equal(status(dir), 'applying'); // 任务未完成
   assert.deepEqual(deriveStatus(dir, ID).tasks, { done: 0, total: 2 });
   addEvent(dir, ID, { type: 'task-done', at: at(), task: 'T1' });
   addEvent(dir, ID, { type: 'task-done', at: at(), task: 'T2' });
   assert.equal(status(dir), 'ready_to_archive');
 
-  // 暂存、提交不改变工作树内容，不应要求重新验证
   commit(dir, 'impl', true);
   assert.equal(status(dir), 'ready_to_archive');
 
   write(dir, 'backend/src/Role.java', 'enum Role { ADMIN, USER }\n');
-  assert.equal(status(dir), 'applying');
-  assert.match(deriveStatus(dir, ID).reason, /重新验证/);
+  assert.equal(status(dir), 'ready_to_archive');
 
   addEvent(dir, ID, { type: 'archived', at: at(), actor: 'tester' });
   assert.equal(status(dir), 'archived');

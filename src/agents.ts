@@ -21,7 +21,6 @@ const OLD_END = '<!-- devflow:end -->';
 export const CLAUDE_DENY = [
   'Bash(tenon approve *)',
   'Bash(tenon archive *)',
-  'Bash(tenon evidence confirm *)',
   'Bash(tenon review)',
   'Bash(tenon review *)',
   ...['.tenon', '.devflow'].flatMap((d) => [

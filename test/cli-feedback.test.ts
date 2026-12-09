@@ -60,17 +60,18 @@ test('init：只装检测到的 Agent；都检测不到时全装并提示；--ag
   assert.equal(existsSync(join(explicit, '.claude/skills')), false);
 });
 
-test('审查页列出验证命令；未声明时写明', () => {
+test('审查页列出归档时运行的检查命令；未声明时写明', () => {
   const dir = makeRepo();
   writeChange(dir, ID);
-  assert.match(buildDraft(dir, ID).draft, /未声明验证命令/);
+  assert.match(buildDraft(dir, ID).draft, /未声明检查命令.*归档时不运行任何检查/);
   const f = join(dir, '.tenon/project.yaml');
   write(dir, '.tenon/project.yaml', readFileSync(f, 'utf8').replace(/^verify: \[\]$/m,
     'verify:\n  - name: backend-test\n    run: mvn -q test\n    cwd: backend\n  - name: lint\n    run: npm run lint'));
   const { draft } = buildDraft(dir, ID);
   assert.match(draft, /\| backend-test \| `mvn -q test` \| backend \|/);
   assert.match(draft, /\| lint \| `npm run lint` \| \. \|/);
-  assert.doesNotMatch(draft, /未声明验证命令/);
+  assert.match(draft, /归档时运行，全部通过才能归档/);
+  assert.doesNotMatch(draft, /未声明检查命令/);
 });
 
 test('status --all 列出已归档变更；不带 --all 不变', () => {
@@ -148,10 +149,10 @@ test('CLI usage records stable failure reasons and produces a reviewable candida
   assert.ok(row.reason_code);
 });
 
-test('status 行尾标出轮到谁：待你批准、待你确认 N 条人工证据、待你归档、Agent 进行中；--json 带 todo', async () => {
+test('status 行尾标出轮到谁：待你批准、Agent 进行中、待你验收归档；人工证据不单独待确认；--json 带 todo', async () => {
   const { humanTodo } = await import('../src/status.ts');
-  const { applyStart, taskDone, verify } = await import('../src/exec.ts');
-  const { confirmEvidence, recordEvidence } = await import('../src/evidence.ts');
+  const { applyStart, taskDone } = await import('../src/exec.ts');
+  const { recordEvidence } = await import('../src/evidence.ts');
   const { approve } = await import('../src/status.ts');
   const dir = makeRepo();
   writeChange(dir, ID);
@@ -173,12 +174,10 @@ test('status 行尾标出轮到谁：待你批准、待你确认 N 条人工证�
   assert.match(line()[0], /  ← Agent 进行中$/);
   assert.equal(JSON.parse(cli(dir, 'status', '--json').stdout)[0].todo, null);
 
-  verify(dir, ID);
-  const ids = ['AC1', 'AC2'].map((acceptance) => recordEvidence(dir, ID, { task: 'T1', acceptance, kind: 'manual', summary: 's', procedure: 'p', expected: 'e', observed: 'o' }).evidence_id);
-  assert.equal(todo(), '待你确认 2 条人工证据');
-  confirmEvidence(dir, ID, ids[0]);
-  assert.match(line()[0], /  ← 待你确认 1 条人工证据$/);
-  confirmEvidence(dir, ID, ids[1]);
+  for (const acceptance of ['AC1', 'AC2']) recordEvidence(dir, ID, { task: 'T1', acceptance, kind: 'manual', summary: 's', procedure: 'p', expected: 'e', observed: 'o' });
+  assert.equal(todo(), null);
+  assert.match(line()[0], /  ← Agent 进行中$/);
   taskDone(dir, ID, 'T1');
-  assert.equal(todo(), '待你归档');
+  assert.equal(todo(), '待你验收归档');
+  assert.match(line()[0], /  ← 待你验收归档$/);
 });

@@ -23,6 +23,7 @@ description: 把原始需求文档（docx）中用户指定的章节转成 Tenon
 6. 有删除时写同目录的 `revisions.md`：按小节分组，每条写出被删的文字和它所在的段落；整段、整行表格、整节被删的，原文全部写进去。只改格式、只改图号的修订不记。
 7. 运行 `tenon req render .tenon/requirements/<目录>`。报错就按给出的 `文件:行号` 改，直到生成页面。把 html 路径告诉用户，请用户阅读。
 8. 向用户报告：读了哪几段、修订有多少处（插入、删除、整节删除各几处）、哪些内容没转（图片、无法解析的对象），以及没有逐条核对的部分。
+9. 下一阶段是提方案，在新会话里做：运行 `tenon session propose <需求目录名>`，按入口说明的「阶段与会话」开会话。
 
 ## requirement.md 写法
 
@@ -39,4 +40,4 @@ description: 把原始需求文档（docx）中用户指定的章节转成 Tenon
 - 不修改原始文档。临时文件放系统临时目录，用完删掉。
 - 原文里的账号、密码、密钥、内网凭据不抄进需求文档，用 `<已隐去>` 代替。
 - 需求文档改了以后，关联它的变更批准会失效：已批准的变更要改需求时，先告诉用户。
-- 不运行 `tenon approve`、`tenon archive`、`tenon evidence confirm`、`tenon review`。
+- 不运行 `tenon approve`、`tenon archive`、`tenon review`。

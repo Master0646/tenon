@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { installAgents, upsertBlock } from '../src/agents.ts';
 import { archive } from '../src/archive.ts';
-import { applyStart, taskDone, verify } from '../src/exec.ts';
+import { applyStart, taskDone } from '../src/exec.ts';
 import { hookFile, init } from '../src/init.ts';
 import { approve } from '../src/status.ts';
 import { cli, commit, g, write } from './fixture.ts';
@@ -45,7 +45,7 @@ test('AC1 打包后的命令名是 tenon：help 与 --version 可运行，子命
   assert.equal(help.status, 0);
   assert.match(help.stdout, /^tenon \d/);
   assert.match(help.stdout, /用法：tenon <命令>/);
-  for (const sub of ['init', 'update', 'new', 'validate', 'status', 'render', 'review', 'wait', 'approve', 'apply', 'task done', 'verify', 'resume', 'evidence add', 'evidence confirm', 'archive', 'check', 'doctor', 'wiki lint']) {
+  for (const sub of ['init', 'update', 'new', 'validate', 'status', 'render', 'review', 'wait', 'approve', 'apply', 'task done', 'resume', 'evidence add', 'archive', 'check', 'doctor', 'wiki lint']) {
     assert.match(help.stdout, new RegExp(`\\n  ${sub}\\b`), sub);
   }
   assert.doesNotMatch(help.stdout, /devflow (?!\/)/, '帮助里只用 tenon 命令（.devflow/ 目录说明除外）');
@@ -74,7 +74,6 @@ test('AC2 新项目创建 .tenon/；只有 .devflow/ 的旧项目照常读取批
   approve(old, 'old-a');
   approve(old, 'old-b');
   applyStart(old, 'old-b');
-  assert.equal(verify(old, 'old-b').result, 'pass');
   taskDone(old, 'old-b', 'T1');
   archive(old, 'old-b');
 

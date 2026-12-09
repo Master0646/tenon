@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { approvalCycle, headCommit, sha256, worktreeHash } from '../src/core.ts';
+import { approvalCycle, headCommit } from '../src/core.ts';
 import { doctor } from '../src/doctor.ts';
 import { evidenceMatrix, recordEvidence } from '../src/evidence.ts';
 import { hookFile, init } from '../src/init.ts';
@@ -72,37 +72,28 @@ tasks:
         check: tests
 `;
 
-/** 已开工、有一次成功验证（日志写在 runtime/verify 下）的 v2 变更 */
-function withRun(log = 'ok 1 - 普通用户被拒绝\n# pass 1\n') {
+/** 已开工的 v2 变更（自动证据不再引用验证运行，日志原文在归档时核对） */
+function withRun() {
   const r = twoRepos();
   change(r.dir, [`${r.rel}/src/**`], TASKS2);
   approve(r.dir, ID);
   addEvent(r.dir, ID, { type: 'apply-started', at: at(), head: headCommit(r.dir), approval_id: approvalCycle(r.dir, ID).approval_id });
-  const logFile = join(r.dir, '.tenon/runtime/verify', ID, '20261113T000000Z', 'tests.log');
-  mkdirSync(join(logFile, '..'), { recursive: true });
-  writeFileSync(logFile, log);
-  addEvent(r.dir, ID, { type: 'verified', at: at(), run_id: 'run-1', approval_id: approvalCycle(r.dir, ID).approval_id, diff_hash: worktreeHash(r.dir), result: 'pass', checks: [{ name: 'tests', exit: 0, log_hash: sha256(Buffer.from(log)) }] });
-  return { ...r, logFile };
+  return r;
 }
-const ev = (rel: string, more: object = {}) => ({ task: 'T1', acceptance: 'AC1', kind: 'automated', summary: '拒绝普通用户', verify_run: 'run-1', check: 'tests', test: `${rel}/test/app.test.js`, assertion: '返回 403', ...more });
+const ev = (rel: string, more: object = {}) => ({ task: 'T1', acceptance: 'AC1', kind: 'automated', summary: '拒绝普通用户', check: 'tests', test: `${rel}/test/app.test.js`, assertion: '返回 403', ...more });
 
-test('AC2 引文出现在日志中则 quote_checked 为 true；兄弟仓库内的 test 路径被接受', () => {
+test('AC2 带引文的自动证据标为归档时核对；兄弟仓库内的 test 路径被接受', () => {
   const { dir, rel } = withRun();
   const e = recordEvidence(dir, ID, ev(rel, { log_quote: 'ok 1 - 普通用户被拒绝' }));
-  assert.equal(e.quote_checked, true);
-  assert.equal(evidenceMatrix(dir, ID)[0].log_check, '已核对');
+  assert.equal(e.log_quote, 'ok 1 - 普通用户被拒绝');
+  assert.equal(evidenceMatrix(dir, ID)[0].log_check, '归档时核对');
 });
 
-test('AC2 引文不在日志、日志被改、日志丢失、多行时拒绝；不带引文时未核对', () => {
-  const { dir, rel, logFile } = withRun();
-  assert.throws(() => recordEvidence(dir, ID, ev(rel, { log_quote: '37 tests passed' })), /不在 tests 的日志中/);
+test('AC2 多行引文被拒；不带引文时没有核对项', () => {
+  const { dir, rel } = withRun();
   assert.throws(() => recordEvidence(dir, ID, ev(rel, { log_quote: 'ok 1\n# pass' })), /只能是一行/);
-  writeFileSync(logFile, 'ok 1 - 普通用户被拒绝\n# 改过\n');
-  assert.throws(() => recordEvidence(dir, ID, ev(rel, { log_quote: 'ok 1 - 普通用户被拒绝' })), /日志已被改动/);
-  rmSync(logFile);
-  assert.throws(() => recordEvidence(dir, ID, ev(rel, { log_quote: 'ok 1 - 普通用户被拒绝' })), /找不到验证运行/);
   recordEvidence(dir, ID, ev(rel));
-  assert.equal(evidenceMatrix(dir, ID)[0].log_check, '未核对');
+  assert.equal(evidenceMatrix(dir, ID)[0].log_check, '—');
 });
 
 test('AC2 越界的 test 路径被拒：未声明的兄弟仓库、代码仓库内的 ..', () => {
@@ -112,7 +103,7 @@ test('AC2 越界的 test 路径被拒：未声明的兄弟仓库、代码仓库�
   assert.throws(() => recordEvidence(dir, ID, { ...ev(rel), test: `${rel}/test/missing.js` }), /不存在/);
 });
 
-test('AC8 验收矩阵四列：验收条件、状态、依据、说明；不显示证据 ID 与代码版本；依据写测试文件与已核对的日志原文', () => {
+test('AC8 验收矩阵四列：验收条件、状态、依据、说明；不显示证据 ID 与代码版本；依据写测试文件与待核对的日志原文', () => {
   const { dir, rel } = withRun();
   const e = recordEvidence(dir, ID, ev(rel, { log_quote: '# pass 1' }));
   const { html } = renderHtml(dir, ID);
@@ -121,23 +112,23 @@ test('AC8 验收矩阵四列：验收条件、状态、依据、说明；不显�
   assert.doesNotMatch(table, /代码版本|日志核对<\/th>/);
   assert.ok(!html.includes(e.evidence_id), '不应显示证据 ID');
   assert.ok(!html.includes(e.worktree_hash.slice(0, 20)), '不应显示代码版本哈希');
-  assert.match(table, new RegExp(`自动：${rel}/test/app\\.test\\.js；日志「# pass 1」已核对`));
+  assert.match(table, new RegExp(`自动：${rel}/test/app\\.test\\.js；日志「# pass 1」归档时核对`));
   assert.match(table, /<td[^>]*>有效<\/td>/);
 });
 
-test('AC8 人工项：状态为「待你确认」，依据写实际观察；不带日志原文的自动项写未核对', () => {
+test('AC8 人工项：记录即有效、依据写实际观察；不带日志原文的自动项只写测试文件', () => {
   const r = twoRepos();
   change(r.dir, [`${r.rel}/src/**`], `${TASKS2}      - id: AC2\n        text: 管理员页面正常\n        method: manual\n`);
   approve(r.dir, ID);
   addEvent(r.dir, ID, { type: 'apply-started', at: at(), head: headCommit(r.dir), approval_id: approvalCycle(r.dir, ID).approval_id });
-  addEvent(r.dir, ID, { type: 'verified', at: at(), run_id: 'run-1', approval_id: approvalCycle(r.dir, ID).approval_id, diff_hash: worktreeHash(r.dir), result: 'pass', checks: [{ name: 'tests', exit: 0 }] });
   recordEvidence(r.dir, ID, ev(r.rel));
   recordEvidence(r.dir, ID, { task: 'T1', acceptance: 'AC2', kind: 'manual', summary: '管理员页面', procedure: '登录管理员', expected: '看到列表', observed: '看到 3 个用户' });
   const rows = evidenceMatrix(r.dir, ID);
-  assert.equal(rows[0].basis, `自动：${r.rel}/test/app.test.js；日志未核对`);
+  assert.equal(rows[0].basis, `自动：${r.rel}/test/app.test.js`);
   assert.equal(rows[1].basis, '人工：看到 3 个用户');
   const table = renderHtml(r.dir, ID).html;
-  assert.match(table, /<td[^>]*>待你确认<\/td>/);
+  assert.doesNotMatch(table, /待你确认/);
+  assert.deepEqual(rows.map((x) => x.status), ['valid', 'valid']);
   assert.match(table, /人工：看到 3 个用户/);
 });
 

@@ -1,15 +1,8 @@
-// 执行阶段：apply --start、task done、verify（§5.3）
-import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { parse } from 'yaml';
-import { dfOf, DevflowError, approvalCycle, changeSchema, doneTasks, listChanges, sha256, appendEvent, headCommit, requireChange, requireInit, worktreeHash, type DevflowEvent } from './core.ts';
+// 执行阶段：apply --start、task done（§5.3）。项目检查在归档时运行（archive.ts）
+import { DevflowError, approvalCycle, changeSchema, doneTasks, implementedTasks, listChanges, sha256, appendEvent, headCommit, readEvents, requireChange, requireInit, worktreeHash, type DevflowEvent } from './core.ts';
 import { evidenceIssues } from './evidence.ts';
 import { deriveStatus, type Status } from './status.ts';
-import { loadTasks, validateProject } from './validate.ts';
-
-const VERIFY_TIMEOUT_MS = 30 * 60_000; // shortcut: 固定 30 分钟；有需要时加到 project.yaml 的 verify 项上
+import { loadTasks } from './validate.ts';
 
 function requireStatus(root: string, id: string, allowed: Status[], action: string) {
   const st = deriveStatus(root, id);
@@ -40,71 +33,42 @@ export function taskDone(root: string, id: string, task: string | undefined): De
   const tasks = loadTasks(root, id);
   const t = tasks.find((x) => x.id === task);
   if (!t) throw new DevflowError(`任务不存在：${task}`, `可选：${tasks.map((x) => x.id).join(', ')}`);
-  const done = doneTasks(root, id);
-  if (done.has(task)) throw new DevflowError(`任务 ${task} 已标记完成`);
-  const pending = (t.depends_on ?? []).filter((d) => !done.has(d) || (changeSchema(root, id) === 2 && evidenceIssues(root, id, d).length));
+  const currentHash = worktreeHash(root);
+  const v2 = changeSchema(root, id) === 2;
+  const done = v2 ? implementedTasks(root, id, currentHash) : doneTasks(root, id);
+  if (v2) {
+    const contract = taskContractHash(root, id, t);
+    const existing = readEvents(root, id).findLast((e) => e.type === 'task-done' && e.task === task && e.completion_version === 2 && e.task_contract_hash === contract);
+    if (existing?.type === 'task-done' && done.has(task)) return existing;
+  } else if (done.has(task)) throw new DevflowError(`任务 ${task} 已标记完成`);
+  const pending = (t.depends_on ?? []).filter((d) => !done.has(d));
   if (pending.length) throw new DevflowError(`任务 ${task} 依赖的任务尚未完成：${pending.join(', ')}`);
-  if (changeSchema(root, id) === 2) {
+  if (v2) {
     const issues = evidenceIssues(root, id, task);
     if (issues.length) throw new DevflowError('验收证据不完整', issues.join('\n'));
   }
-  const ev: DevflowEvent = { type: 'task-done', at: new Date().toISOString(), task, approval_id: approvalCycle(root, id).approval_id, ...(changeSchema(root, id) === 2 ? { worktree_hash: worktreeHash(root) } : {}) };
+  const ev: DevflowEvent = {
+    type: 'task-done', at: new Date().toISOString(), task, approval_id: approvalCycle(root, id).approval_id,
+    ...(v2 ? { worktree_hash: currentHash, completion_version: 2 as const, task_contract_hash: taskContractHash(root, id, t), task_scope_hash: taskScopeHash(root, id, t) } : {}),
+  };
   appendEvent(root, id, ev);
   return ev;
 }
 
-export interface VerifyResult {
-  result: 'pass' | 'fail' | 'unknown';
-  run_id: string;
-  /** quiet：检查成功但没有任何输出，日志无法用来核对证据 */
-  checks: { name: string; exit: number | null; log_hash: string; ms: number; log: string; note?: string; quiet?: boolean }[];
-  note?: string;
+function taskContractHash(root: string, id: string, task: any): string {
+  const acceptance = (task.acceptance ?? []).map((a: any) => typeof a === 'string' ? a : {
+    id: a?.id, text: a?.text, method: a?.method, check: a?.check ?? null,
+  });
+  return sha256(JSON.stringify({
+    id: task.id,
+    title: task.title,
+    depends_on: [...(task.depends_on ?? [])].sort(),
+    acceptance,
+    feature: task.feature ?? null,
+    evidence_scope: task.evidence_scope ?? null,
+  }));
 }
 
-/** 运行 project.yaml 中声明的验证命令（由人维护、计入批准哈希）；结果绑定工作树哈希 */
-export function verify(root: string, id: string): VerifyResult {
-  requireInit(root);
-  requireChange(root, id);
-  if (validateProject(root).length) throw new DevflowError('project.yaml 校验不通过', '运行 tenon check 查看');
-  requireStatus(root, id, ['applying', 'needs_fix', 'ready_to_archive'], '验证');
-  const project = parse(readFileSync(join(root, dfOf(root), 'project.yaml'), 'utf8'));
-  const commands: { name: string; run: string; cwd?: string }[] = project.verify ?? [];
-
-  const run_id = randomUUID();
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const logDir = join(root, dfOf(root), 'runtime', 'verify', id, stamp);
-  mkdirSync(logDir, { recursive: true });
-
-  const before = worktreeHash(root);
-  const checks: VerifyResult['checks'] = commands.map((c) => {
-    const started = Date.now();
-    const r = spawnSync('sh', ['-c', c.run], {
-      cwd: join(root, c.cwd ?? '.'), encoding: 'utf8', timeout: VERIFY_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024,
-    });
-    const log = join(logDir, `${c.name}.log`);
-    writeFileSync(log, `$ ${c.run}\n\n${r.stdout ?? ''}\n${r.stderr ?? ''}${r.error ? `\n${r.error.message}` : ''}`);
-    const timedOut = r.signal === 'SIGTERM' || (r.error as any)?.code === 'ETIMEDOUT';
-    // 127 = 命令不存在、126 = 不可执行：没跑起来，不能算失败也不能算通过
-    const note = timedOut ? '超时' : r.error ? r.error.message : r.status === 127 || r.status === 126 ? '命令无法运行' : undefined;
-    const quiet = r.status === 0 && !`${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
-    return { name: c.name, log_hash: sha256(readFileSync(log)), exit: timedOut || r.error ? null : r.status, ms: Date.now() - started, log, note, ...(quiet ? { quiet } : {}) };
-  });
-  const after = worktreeHash(root);
-
-  let result: VerifyResult['result'];
-  let note: string | undefined;
-  if (!commands.length) {
-    result = 'unknown';
-    note = 'project.yaml 没有声明任何验证命令';
-  } else if (before !== after) {
-    result = 'unknown';
-    note = '验证期间工作树发生变化（构建产物是否未被 .gitignore 忽略？）';
-  } else if (checks.some((c) => c.note)) result = 'unknown';
-  else result = checks.every((c) => c.exit === 0) ? 'pass' : 'fail';
-
-  appendEvent(root, id, {
-    type: 'verified', run_id, approval_id: approvalCycle(root, id).approval_id, at: new Date().toISOString(), diff_hash: before, result,
-    checks: checks.map((c) => ({ name: c.name, exit: c.exit, log_hash: c.log_hash })),
-  });
-  return { result, checks, note, run_id };
+function taskScopeHash(root: string, id: string, task: any): string {
+  return sha256(JSON.stringify(task.evidence_scope ?? { paths: [], reason: '未声明范围，按全量代码回退' }));
 }

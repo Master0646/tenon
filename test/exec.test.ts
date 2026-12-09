@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { archive, archiveTarget, commitArchive, pendingTx, stageArchive } from '../src/archive.ts';
+import { archive, archiveSummary, archiveTarget, commitArchive, pendingTx, stageArchive } from '../src/archive.ts';
 import { check } from '../src/check.ts';
-import { applyStart, taskDone, verify } from '../src/exec.ts';
+import { applyStart, taskDone } from '../src/exec.ts';
 import { approve, deriveStatus } from '../src/status.ts';
 import { lintWiki } from '../src/wiki.ts';
 import { DELTA_ADD, cli, commit, g, makeRepo, write, writeChange } from './fixture.ts';
@@ -12,7 +12,7 @@ import { DELTA_ADD, cli, commit, g, makeRepo, write, writeChange } from './fixtu
 const ID = 'role-access';
 const status = (dir: string, id = ID) => deriveStatus(dir, id).status;
 
-/** 把 verify 命令写进 project.yaml（须在批准前：project.yaml 计入批准哈希） */
+/** 把检查命令写进 project.yaml 的 verify（须在批准前：project.yaml 计入批准哈希） */
 function setVerify(dir: string, cmds: { name: string; run: string }[]) {
   const f = join(dir, '.tenon/project.yaml');
   const body = cmds.map((c) => `  - name: ${c.name}\n    run: ${JSON.stringify(c.run)}`).join('\n');
@@ -54,54 +54,56 @@ test('task done：依赖顺序、未知任务、重复标记、未开工', () =>
   assert.deepEqual(deriveStatus(dir, ID).tasks, { done: 2, total: 2 });
 });
 
-test('verify：通过 → ready_to_archive；失败 → needs_fix；验证后改代码 → 需要重新验证', () => {
+test('任务做完即 ready_to_archive，之后改代码不退回；归档时检查失败则拒绝并给出日志', () => {
   const dir = makeRepo();
   ready(dir);
   taskDone(dir, ID, 'T1');
   taskDone(dir, ID, 'T2');
-  write(dir, 'backend/src/Role.java', 'enum Role {}\n');
-  assert.equal(verify(dir, ID).result, 'pass');
   assert.equal(status(dir), 'ready_to_archive');
   write(dir, 'backend/src/Role.java', 'enum Role { ADMIN }\n');
-  assert.equal(status(dir), 'applying');
-  assert.equal(verify(dir, ID).result, 'pass');
   assert.equal(status(dir), 'ready_to_archive');
+  assert.deepEqual(deriveStatus(dir, ID).tasks, { done: 2, total: 2 });
 
   const dir2 = makeRepo();
   ready(dir2, [{ name: 'ok', run: 'true' }, { name: 'bad', run: 'echo boom; exit 3' }]);
-  const r = verify(dir2, ID);
-  assert.equal(r.result, 'fail');
-  assert.deepEqual(r.checks.map((c) => c.exit), [0, 3]);
-  assert.match(readFileSync(r.checks[1].log, 'utf8'), /boom/);
-  assert.equal(status(dir2), 'needs_fix');
+  taskDone(dir2, ID, 'T1');
+  taskDone(dir2, ID, 'T2');
+  const e = (() => { try { stageArchive(dir2, ID); } catch (x) { return x as Error & { hint?: string }; } })();
+  assert.match(e?.message ?? '', /检查没有通过/);
+  assert.match(e?.hint ?? '', /检查 bad 退出码 3，日志：(.+bad\.log)/);
+  assert.match(readFileSync(/日志：(.+)$/.exec(e!.hint!)![1], 'utf8'), /boom/);
+  assert.equal(pendingTx(dir2, ID), false);
+  assert.equal(status(dir2), 'ready_to_archive');
 });
 
-test('verify：命令无法运行、没有声明命令、验证中改动工作树 → unknown（不算通过）', () => {
+test('归档检查：命令无法运行、运行中改动工作树时拒绝；没有声明命令时跳过', () => {
+  const done = (dir: string) => { taskDone(dir, ID, 'T1'); taskDone(dir, ID, 'T2'); };
   const missing = makeRepo();
   ready(missing, [{ name: 'x', run: 'definitely-not-a-command-xyz' }]);
-  assert.equal(verify(missing, ID).result, 'unknown');
-  assert.equal(status(missing), 'needs_fix');
+  done(missing);
+  assert.throws(() => archive(missing, ID), (e: Error & { hint?: string }) => /命令无法运行/.test(e.hint ?? ''));
+
+  const dirty = makeRepo();
+  ready(dirty, [{ name: 'build', run: 'echo out > build-output.txt' }]);
+  done(dirty);
+  assert.throws(() => archive(dirty, ID), (e: Error & { hint?: string }) => /代码发生变化/.test(e.hint ?? ''));
 
   const none = makeRepo();
   writeChange(none, ID);
   approve(none, ID);
   applyStart(none, ID);
-  assert.match(verify(none, ID).note ?? '', /没有声明/);
-
-  const dirty = makeRepo();
-  ready(dirty, [{ name: 'build', run: 'echo out > build-output.txt' }]);
-  const r = verify(dirty, ID);
-  assert.equal(r.result, 'unknown');
-  assert.match(r.note ?? '', /工作树发生变化/);
+  done(none);
+  const r = archive(none, ID);
+  assert.match(readFileSync(join(none, r.target, 'events.jsonl'), 'utf8'), /"type":"archived".*"checks":\[\]/);
 });
 
-test('verify：批准后改 project.yaml（例如改弱验证命令）会使批准失效，verify 被拒', () => {
+test('批准后改 project.yaml（例如改弱检查命令）会使批准失效，归档被拒', () => {
   const dir = makeRepo();
   ready(dir, [{ name: 'test', run: 'exit 1' }]);
   const f = join(dir, '.tenon/project.yaml');
   writeFileSync(f, readFileSync(f, 'utf8').replace('exit 1', 'true'));
   assert.equal(status(dir), 'draft');
-  assert.throws(() => verify(dir, ID), /draft，不能验证/);
+  assert.throws(() => archive(dir, ID), /draft，不能归档/);
 });
 
 function readyToArchive(dir: string, id = ID) {
@@ -113,7 +115,7 @@ function readyToArchive(dir: string, id = ID) {
   }
   taskDone(dir, id, 'T1');
   taskDone(dir, id, 'T2');
-  assert.equal(verify(dir, id).result, 'pass');
+  assert.equal(status(dir, id), 'ready_to_archive');
 }
 
 test('archive：合并新能力规范、更新 specs.lock、移动到 archive，check 仍通过', () => {
@@ -127,7 +129,7 @@ test('archive：合并新能力规范、更新 specs.lock、移动到 archive，
   assert.equal(existsSync(join(dir, '.tenon/changes', ID)), false);
   const archived = join(dir, r.target);
   assert.ok(existsSync(join(archived, 'proposal.md')));
-  assert.match(readFileSync(join(archived, 'events.jsonl'), 'utf8'), /"type":"archived","at":"[^"]+","actor":"tester"/);
+  assert.match(readFileSync(join(archived, 'events.jsonl'), 'utf8'), /"type":"archived","at":"[^"]+","actor":"tester","checks":\[\{"name":"ok","exit":0,/);
   assert.equal(pendingTx(dir, ID), false);
   assert.deepEqual(check(dir, { staged: false }).filter((i) => i.level === 'error'), []);
 });
@@ -145,13 +147,12 @@ test('归档前写好的设计原因链接：lint 认为有效，归档后链接
   assert.deepEqual(lintWiki(dir).issues, []);
 });
 
-test('archive：未验证、验证失败、知识页有错误时拒绝', () => {
+test('archive：任务未完成、知识页有错误时拒绝', () => {
   const dir = makeRepo();
   ready(dir);
   assert.throws(() => archive(dir, ID), /applying，不能归档/);
   taskDone(dir, ID, 'T1');
   taskDone(dir, ID, 'T2');
-  verify(dir, ID);
   write(dir, '.tenon/knowledge/pages/x.md', '没有 frontmatter\n');
   assert.throws(() => archive(dir, ID), /知识页有 \d+ 个错误/);
   assert.equal(pendingTx(dir, ID), false);
@@ -167,7 +168,6 @@ test('archive：两个变更改同一能力，后归档者因 spec_base 不一�
   applyStart(dir, 'other');
   taskDone(dir, 'other', 'T1');
   taskDone(dir, 'other', 'T2');
-  verify(dir, 'other');
   archive(dir, ID);
   // 规范基线变化提前进入可恢复的重批状态
   assert.equal(status(dir, 'other'), 'rebase_required');
@@ -210,46 +210,83 @@ test('commitArchive 可重复执行：事务完成后再调用不会出错也不
   assert.equal(readFileSync(join(dir, tx.move.to, 'events.jsonl'), 'utf8').match(/"type":"archived"/g)?.length, 1);
 });
 
-test('CLI：archive 非 TTY 被拒；verify 退出码反映结果；归档后提交走 hook 通过', () => {
+test('CLI：archive 非 TTY 被拒；verify 命令已删除；归档后提交走 hook 通过', () => {
   const dir = makeRepo();
   readyToArchive(dir);
   const a = cli(dir, 'archive', ID);
   assert.equal(a.status, 1);
   assert.match(a.stderr, /交互终端/);
-  assert.equal(cli(dir, 'verify', ID).status, 0);
+  assert.match(cli(dir, 'verify', ID).stderr, /未知命令：verify/);
   archive(dir, ID);
   commit(dir, 'archive'); // 走 pre-commit hook
 });
 
-test('v2 CLI: verify → evidence → completion, resume selects gaps; code edits invalidate proof', async () => {
-  const { recordEvidence } = await import('../src/evidence.ts');
+test('v2 CLI: evidence → completion, resume selects gaps; code edits keep proof but flag it', async () => {
+  const { recordEvidence, evidenceMatrix } = await import('../src/evidence.ts');
   const { cli } = await import('./fixture.ts');
   const dir = makeRepo();
   writeChange(dir, ID);
   write(dir, `.tenon/changes/${ID}/change.yaml`, 'schema_version: 2\nmin_cli_version: 0.2.0\ntitle: Evidence\naffected_paths: [backend/**]\n');
   write(dir, `.tenon/changes/${ID}/tasks.yaml`, 'schema_version: 2\ntasks:\n  - id: T1\n    title: Access\n    acceptance:\n      - id: AC1\n        text: Reject ordinary user\n        method: automated\n        check: tests\n');
   write(dir, 'backend/access.test.ts', 'assert.equal(status, 403);\n');
-  setVerify(dir, [{ name: 'tests', run: 'true' }]);
+  setVerify(dir, [{ name: 'tests', run: 'echo status is 403' }]);
   approve(dir, ID);
   assert.equal(cli(dir, 'apply', ID, '--start', '--json').status, 0);
-  const first = verify(dir, ID);
   assert.throws(() => taskDone(dir, ID, 'T1'), /验收证据/);
   const resume = JSON.parse(cli(dir, 'resume', ID, '--json').stdout);
   assert.match(resume.next, /evidence add/);
-  const input = { task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 'Reject ordinary user', verify_run: first.run_id, check: 'tests', test: 'backend/access.test.ts', assertion: 'status is 403' };
+  const input = { task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 'Reject ordinary user', check: 'tests', test: 'backend/access.test.ts', assertion: 'status is 403', log_quote: 'status is 403' };
+  assert.throws(() => recordEvidence(dir, ID, { ...input, check: 'other' }), /check 必须是验收条件指定的 tests/);
+  assert.throws(() => recordEvidence(dir, ID, { ...input, verify_run: 'x' }), /未知证据字段：verify_run/);
   recordEvidence(dir, ID, input);
   assert.match(JSON.parse(cli(dir, 'resume', ID, '--json').stdout).next, /task done/);
   taskDone(dir, ID, 'T1');
   assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
   write(dir, 'backend/src/Auth.java', 'class Auth { int change; }\n');
-  assert.equal(deriveStatus(dir, ID).tasks.done, 0);
-  const second = verify(dir, ID);
-  recordEvidence(dir, ID, { ...input, verify_run: second.run_id });
-  taskDone(dir, ID, 'T1');
+  assert.equal(deriveStatus(dir, ID).tasks.done, 1);
   assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
+  assert.equal(evidenceMatrix(dir, ID)[0].code_changed, true);
   assert.notEqual(cli(dir, 'evidence', 'confirm', ID, 'x', '--json').status, 0);
   const page = cli(dir, 'render', ID, '--json');
   assert.equal(page.status, 0, page.stderr + page.stdout);
+  // 终端归档确认前列出检查、每条证据的编号与依据、代码改动复核行
+  const summary = archiveSummary(dir, stageArchive(dir, ID)).join('\n');
+  assert.match(summary, /^检查：✓ tests$/m);
+  assert.match(summary, /^  T1\/AC1 Reject ordinary user\n    自动：backend\/access\.test\.ts.*日志「status is 403」归档时核对\n    ! 记录后代码有改动，请复核$/m);
+  const r = commitArchive(dir, ID);
+  assert.match(readFileSync(join(dir, r.target, 'events.jsonl'), 'utf8'), /"evidence_ids":\["[0-9a-f-]+"\]/);
+});
+
+test('归档确认列表：未声明检查时写明已跳过，人工证据列出依据', async () => {
+  const { recordEvidence } = await import('../src/evidence.ts');
+  const dir = makeRepo();
+  writeChange(dir, ID);
+  write(dir, `.tenon/changes/${ID}/change.yaml`, 'schema_version: 2\nmin_cli_version: 0.2.0\ntitle: Evidence\naffected_paths: [backend/**]\n');
+  write(dir, `.tenon/changes/${ID}/tasks.yaml`, 'schema_version: 2\ntasks:\n  - id: T1\n    title: Admin UI\n    acceptance:\n      - id: AC1\n        text: Admin sees list\n        method: manual\n');
+  approve(dir, ID);
+  applyStart(dir, ID);
+  recordEvidence(dir, ID, { task: 'T1', acceptance: 'AC1', kind: 'manual', summary: 's', procedure: 'p', expected: 'e', observed: '看到 3 个用户' });
+  taskDone(dir, ID, 'T1');
+  const lines = archiveSummary(dir, stageArchive(dir, ID));
+  assert.ok(lines.includes('检查：project.yaml 没有声明检查命令，已跳过'), lines.join('\n'));
+  assert.ok(lines.includes('  T1/AC1 Admin sees list\n    人工：看到 3 个用户'), lines.join('\n'));
+  assert.ok(!lines.join('\n').includes('请复核'));
+});
+
+test('归档时核对自动证据的日志原文：不在检查输出里则拒绝', async () => {
+  const { recordEvidence } = await import('../src/evidence.ts');
+  const dir = makeRepo();
+  writeChange(dir, ID);
+  write(dir, `.tenon/changes/${ID}/change.yaml`, 'schema_version: 2\nmin_cli_version: 0.2.0\ntitle: Evidence\naffected_paths: [backend/**]\n');
+  write(dir, `.tenon/changes/${ID}/tasks.yaml`, 'schema_version: 2\ntasks:\n  - id: T1\n    title: Access\n    acceptance:\n      - id: AC1\n        text: Reject ordinary user\n        method: automated\n        check: tests\n');
+  write(dir, 'backend/access.test.ts', 'assert.equal(status, 403);\n');
+  setVerify(dir, [{ name: 'tests', run: 'echo 1 passed' }]);
+  approve(dir, ID);
+  applyStart(dir, ID);
+  recordEvidence(dir, ID, { task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 's', check: 'tests', test: 'backend/access.test.ts', assertion: 'a', log_quote: 'made up line' });
+  taskDone(dir, ID, 'T1');
+  assert.throws(() => archive(dir, ID), (e: Error & { hint?: string }) => /T1\/AC1 的日志原文「made up line」不在本次 tests 的输出中/.test(e.hint ?? ''));
+  assert.equal(pendingTx(dir, ID), false);
 });
 
 test('archive rechecks code after staging transaction and before writing specs', async () => {
@@ -290,16 +327,4 @@ test('code_roots：代码哈希只算声明的仓库；兄弟仓库改动使验�
   assert.match(messages, /no-such-repo 不是 Git 仓库的根目录/);
   assert.match(messages, /backend 不是 Git 仓库的根目录/); // 仓库的子目录不算
   assert.throws(() => worktreeHash(dir), /code_roots 中的 \.\.\/no-such-repo/);
-});
-
-test('verify：检查成功但没有输出时标记 quiet，CLI 给出提醒', () => {
-  const dir = makeRepo();
-  writeChange(dir, ID);
-  write(dir, '.tenon/project.yaml', 'schema_version: 1\nverify:\n  - name: silent\n    run: "true"\n  - name: loud\n    run: echo 3 tests passed\nenforce: warn\n');
-  approve(dir, ID);
-  applyStart(dir, ID);
-  const r = cli(dir, 'verify', ID);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /! silent 没有任何输出/);
-  assert.doesNotMatch(r.stderr, /loud 没有任何输出/);
 });

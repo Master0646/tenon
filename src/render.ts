@@ -101,8 +101,8 @@ const STAGES: [stage: string, nodes: string[]][] = [
   ['方案', ['写方案中']],
   ['批准', ['待你批准']],
   ['实现', ['待开工', '实现中']],
-  ['验证与证据', ['补证据中', '修复中', '待重新验证', '待你确认']],
-  ['归档', ['归档准备中', '待你归档']],
+  ['验证与证据', ['补证据中', '修复中']],
+  ['归档', ['归档准备中', '待你验收归档']],
 ];
 
 /** 一行表格：之前的段打勾，当前段加粗并写出工作节点 */
@@ -115,18 +115,29 @@ export function progressRow(label: string): string {
 
 export function todoText(node: { label: string; human: boolean }, decisions: number): string {
   if (node.label === '待你批准') return decisions ? `选好 ${decisions} 个待拍板事项后点批准` : '看完方案后点批准';
-  const confirm = /^待你确认 (\d+) 条/.exec(node.label);
-  if (confirm) return `核对 ${confirm[1]} 条人工证据后点确认`;
-  if (node.label === '待你归档') return '点归档';
+  if (node.label === '待你验收归档') return '逐条核对验收矩阵后点「验收并归档」：归档即认可全部证据，并会运行项目检查';
   return `现在不需要你操作：Agent 当前在「${node.label}」`;
 }
 
 type TaskDef = ReturnType<typeof loadTasks>[number];
-const taskCards = (tasks: TaskDef[]): string[] => tasks.map((t) => {
+const taskCards = (tasks: TaskDef[]): string[] => {
+  const groups = new Map<string, { title: string; tasks: TaskDef[] }>();
+  for (const t of tasks) {
+    const key = t.feature?.id ?? t.id;
+    const title = t.feature?.title ?? t.title;
+    const group = groups.get(key) ?? { title, tasks: [] };
+    group.tasks.push(t);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map((group) => {
+    const cards = group.tasks.map((t) => {
   const head = `**${t.id} ${escapeInline(t.title.replace(/\n/g, ' '))}**${t.depends_on?.length ? `　依赖：${t.depends_on.join(', ')}` : ''}`;
   const acc = t.acceptance?.length ? t.acceptance.map((a) => `- ${escapeInline((typeof a === 'string' ? a : `${a.id}: ${a.text}`).replace(/\n/g, ' '))}`).join('\n') : '（未写验收条件）';
   return `${head}\n\n${acc}`;
-});
+    });
+    return `### ${escapeInline(group.title)}\n\n${cards.join('\n\n')}`;
+  });
+};
 
 /** 规范增量面板正文：按 ADDED / MODIFIED / REMOVED 分色 */
 function specBody(caps: { cap: string; rel: string; text: string; isNew: boolean }[], problems: Problem[], count: { added: number; modified: number; removed: number }): string {
@@ -183,8 +194,9 @@ export function buildDraft(root: string, id: string, notes: (Feedback & { read: 
   const changed = diff.available ? diff.files : [];
   if (changed.length) panels.push(`## 批准差异（${changed.length} 个文件，相对上次批准）\n${changed.map((f) => `### ${cell(f.path)}\n\n${lineDiff(f.before, f.after)}`).join('\n\n')}`);
   const same = (...match: string[]) => (changed.length && !changed.some((f) => match.some((m) => f.path.startsWith(`${base}/${m}`))) ? ' · 与上次批准相同' : '');
-  // 没有任何证据时矩阵只是任务面板里验收条件的重复，不显示
-  if (matrix.some((e) => e.status !== 'missing')) panels.push(`## 验收矩阵\n| 验收条件 | 状态 | 依据 | 说明 |\n| --- | --- | --- | --- |\n${matrix.map((e) => `| ${cell(e.acceptance + ' ' + e.text)} | ${MATRIX_STATUS[e.status]} | ${cell(e.basis ?? (e.method === 'manual' ? '人工' : '自动'))} | ${cell(e.status === 'valid' ? '' : e.reason ?? '')} |`).join('\n')}`);
+  const valid = matrix.filter((e) => e.status === 'valid').length;
+  const changedAfter = matrix.filter((e) => e.code_changed).length;
+  panels.push(`## 验收矩阵\n证据齐全 ${valid}/${matrix.length}${changedAfter ? `，其中 ${changedAfter} 条记录后代码有改动` : ''}。人工证据不单独确认：归档即认可下表全部内容，请在归档前逐条核对依据\n\n| 验收条件 | 状态 | 依据 | 说明 |\n| --- | --- | --- | --- |\n${matrix.map((e) => `| ${cell(e.task + ' / ' + e.acceptance + ' ' + e.text)} | ${MATRIX_STATUS[e.status]} | ${cell(e.basis ?? (e.method === 'manual' ? '人工' : '自动'))} | ${cell(e.status === 'valid' ? '' : e.reason ?? '')} |`).join('\n')}`);
 
   const proposal = read(`${base}/proposal.md`);
   panels.push(`## A 提案（${proposal.split('\n').filter((l) => /^\s*[-*]\s/.test(l)).length} 条${same('proposal.md')}）\n${toPanelBody(proposal, `${base}/proposal.md`, problems) || '（空）'}`);
@@ -220,8 +232,8 @@ export function buildDraft(root: string, id: string, notes: (Feedback & { read: 
     if (Array.isArray(p?.verify)) verify = p.verify.filter((v: unknown) => v && typeof v === 'object');
   } catch { /* 格式错误已由 validate 报告 */ }
   const verifyTable = verify.length
-    ? `验证命令（\`${dfOf(root)}/project.yaml\`，tenon verify 只运行这些）：\n\n| name | run | cwd |\n| --- | --- | --- |\n${verify.map((v) => `| ${cell(String(v.name ?? ''))} | \`${String(v.run ?? '').replace(/[`|\n]/g, ' ')}\` | ${cell(String(v.cwd ?? '.'))} |`).join('\n')}`
-    : `未声明验证命令（\`${dfOf(root)}/project.yaml\` 的 verify 为空）：tenon verify 的结果只会是 unknown，变更无法归档。`;
+    ? `检查命令（\`${dfOf(root)}/project.yaml\` 的 verify，归档时运行，全部通过才能归档）：\n\n| name | run | cwd |\n| --- | --- | --- |\n${verify.map((v) => `| ${cell(String(v.name ?? ''))} | \`${String(v.run ?? '').replace(/[`|\n]/g, ' ')}\` | ${cell(String(v.cwd ?? '.'))} |`).join('\n')}`
+    : `未声明检查命令（\`${dfOf(root)}/project.yaml\` 的 verify 为空）：归档时不运行任何检查。`;
   panels.push(`## E 被审文件与内容哈希（${files.length} 个文件）\n${verifyTable}\n\n批准时绑定的哈希：\`${hash}\`\n\n| 文件 | 内容 sha256 |\n| --- | --- |\n${files.map((f) => `| \`${f}\` | \`${sha256(readFileSync(join(root, f))).slice(7, 19)}…\` |`).join('\n')}\n\n批准方式二选一。哈希与本页不一致时都会拒绝批准：\n\n- 审查台：在你自己的终端运行一次 \`tenon review\`，之后都在浏览器里点「批准此版本」。\n- 终端：复制下面的命令运行。\n\n\`\`\`bash\ntenon approve ${id} --hash ${hash.slice(7, 19)}\n\`\`\``);
 
   // 批注是人写的任意文字：HTML 与 Markdown 记号都转成字符实体，按纯文本显示（不会变成链接、代码或页面代码）
@@ -429,7 +441,11 @@ const FOLD = `<style>
     const head = p.querySelector('.am-panel-head');
     head.tabIndex = 0;
     head.setAttribute('role', 'button');
-    head.addEventListener('click', () => set(p, p.classList.contains('df-closed')));
+    head.addEventListener('click', (e) => {
+      const selection = getSelection();
+      if (e.detail && selection?.toString().trim() && selection.getRangeAt(0).intersectsNode(head)) return;
+      set(p, p.classList.contains('df-closed'));
+    });
     head.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); head.click(); } });
     set(p, false);
   }
@@ -446,7 +462,7 @@ const FOLD = `<style>
 `;
 
 /** 在渲染好的页面末尾注入折叠脚本；extra 是审查台追加的操作栏 */
-const MATRIX_STATUS: Record<string, string> = { valid: '有效', missing: '缺证据', stale: '已过期', unconfirmed: '待你确认', invalid: '无效' };
+const MATRIX_STATUS: Record<string, string> = { valid: '有效', missing: '缺证据', stale: '已过期', invalid: '无效' };
 
 /** 渲染器的「回复」按钮及其面板评论改叫「批注」：审查页上只有一种提意见的叫法（用户在审查台拍板） */
 const relabel = (html: string): string =>

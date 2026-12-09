@@ -157,7 +157,7 @@ test('CLI：status 与 validate 的 --json 输出', () => {
 });
 
 async function approvedEvidenceFixture() {
-  const { applyStart, verify } = await import('../src/exec.ts');
+  const { applyStart } = await import('../src/exec.ts');
   const { recordEvidence } = await import('../src/evidence.ts');
   const root = makeRepo();
   writeChange(root, ID);
@@ -168,10 +168,9 @@ async function approvedEvidenceFixture() {
   writeFileSync(join(root, 'backend/result.bin'), Buffer.from([0, 255, 128, 13, 10, 0, 1]));
   const approval = approve(root, ID);
   applyStart(root, ID);
-  const run = verify(root, ID);
   const evidence = recordEvidence(root, ID, {
     task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 'Denied without mutation',
-    verify_run: run.run_id, check: 'tests', test: 'backend/src/Auth.java', assertion: '403 and unchanged record',
+    check: 'tests', test: 'backend/src/Auth.java', assertion: '403 and unchanged record',
     artifacts: ['backend/result.txt', 'backend/result.bin'],
   });
   g(root, 'add', '-A');

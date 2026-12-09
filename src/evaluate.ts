@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { DevflowError, git, withWorktreeLock } from './core.ts';
 import { init } from './init.ts';
 import { approve, deriveStatus } from './status.ts';
-import { applyStart, taskDone, verify } from './exec.ts';
+import { applyStart, taskDone } from './exec.ts';
 import { recordEvidence, evidenceMatrix } from './evidence.ts';
 import { stageArchive, commitArchive } from './archive.ts';
 import { startUsage } from './usage.ts';
@@ -194,7 +194,7 @@ function validateReport(value: unknown): asserts value is EvalReport {
   }
 }
 
-const WORKFLOW_IDS = ['missing-evidence', 'stale-code', 'old-approval', 'artifact-missing', 'artifact-modified', 'manual-unconfirmed', 'worktree-lock', 'spec-conflict', 'resume-summary', 'usage-write-failed', 'archive-interrupted'] as const;
+const WORKFLOW_IDS = ['missing-evidence', 'code-changed', 'old-approval', 'artifact-missing', 'artifact-modified', 'manual-evidence', 'check-failed', 'worktree-lock', 'spec-conflict', 'resume-summary', 'usage-write-failed', 'archive-interrupted'] as const;
 
 /** 固定故障只在一次性仓库注入；approve 为夹具构造，不批准用户变更。 */
 export function runWorkflowSuite(version = 'unknown'): EvalReport {
@@ -211,11 +211,11 @@ export function runWorkflowSuite(version = 'unknown'): EvalReport {
       git(root, ['config', 'commit.gpgsign', 'false']);
       init(root);
       write('test.txt', 'expected assertion');
-      write('.tenon/project.yaml', 'schema_version: 1\nverify:\n  - name: unit\n    run: "true"\nexclude: []\nenforce: warn\n');
+      write('.tenon/project.yaml', `schema_version: 1\nverify:\n  - name: unit\n    run: "${fault === 'check-failed' ? 'false' : 'true'}"\nexclude: []\nenforce: warn\n`);
       git(root, ['add', '-A']); git(root, ['-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture']);
       write(`.tenon/changes/${id}/change.yaml`, 'schema_version: 2\nmin_cli_version: 0.2.0\ntitle: Evidence fixture\naffected_paths: [test.txt]\n');
       write(`.tenon/changes/${id}/proposal.md`, '# Proposal\n\nVerify permission behavior.\n');
-      const manual = fault === 'manual-unconfirmed';
+      const manual = fault === 'manual-evidence';
       write(`.tenon/changes/${id}/tasks.yaml`, `schema_version: 2\ntasks:\n  - id: T1\n    title: Evidence fixture\n    acceptance:\n      - id: AC1\n        text: Permission behavior verified\n        method: ${manual ? 'manual' : 'automated'}\n${manual ? '' : '        check: unit\n'}`);
       if (fault === 'spec-conflict') write(`.tenon/changes/${id}/specs/auth/spec.md`, '## ADDED Requirements\n\n### Requirement: Permission\nSystem SHALL reject.\n\n#### Scenario: Rejected\n- WHEN unauthorized\n- THEN rejected\n');
       approve(root, id); applyStart(root, id);
@@ -238,17 +238,22 @@ export function runWorkflowSuite(version = 'unknown'): EvalReport {
         write('.tenon/specs/auth/spec.md', '# auth\n\n## Requirements\n');
         assert.equal(deriveStatus(root, id).status, 'rebase_required');
       } else if (manual) {
+        // 人工证据不单独确认：记录后任务即可完成，人归档时一并认可
         recordEvidence(root, id, { task: 'T1', acceptance: 'AC1', kind: 'manual', summary: 'Observed', procedure: 'Invoke API', expected: 'Denied', observed: 'Denied' });
-        assert.equal(evidenceMatrix(root, id)[0].status, 'unconfirmed');
-        assert.throws(() => taskDone(root, id, 'T1'), /证据/);
-      } else {
-        const run = verify(root, id);
-        const evidence = recordEvidence(root, id, { task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 'Assertion passed', verify_run: run.run_id, check: 'unit', test: 'test.txt', assertion: 'Checks rejection and unchanged data', artifacts: ['test.txt'] });
+        assert.equal(evidenceMatrix(root, id)[0].status, 'valid');
         taskDone(root, id, 'T1');
         assert.equal(deriveStatus(root, id).status, 'ready_to_archive');
-        if (fault === 'stale-code') {
+      } else {
+        const evidence = recordEvidence(root, id, { task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 'Assertion passed', check: 'unit', test: 'test.txt', assertion: 'Checks rejection and unchanged data', artifacts: ['test.txt'] });
+        taskDone(root, id, 'T1');
+        assert.equal(deriveStatus(root, id).status, 'ready_to_archive');
+        if (fault === 'code-changed') {
+          // 改代码不让证据和任务失效，只标出来给人归档时复核
           write('test.txt', 'changed');
-          assert.equal(evidenceMatrix(root, id)[0].status, 'stale'); assert.notEqual(deriveStatus(root, id).status, 'ready_to_archive');
+          assert.equal(evidenceMatrix(root, id)[0].code_changed, true); assert.equal(deriveStatus(root, id).status, 'ready_to_archive');
+        } else if (fault === 'check-failed') {
+          assert.throws(() => stageArchive(root, id), /检查/);
+          assert.equal(existsSync(join(root, '.tenon/runtime/tx', id)), false);
         } else if (fault === 'old-approval') {
           // 重新批准时验收条件变了：旧证据不得沿用（条件和代码都没变时才沿用）
           write(`.tenon/changes/${id}/tasks.yaml`, 'schema_version: 2\ntasks:\n  - id: T1\n    title: Evidence fixture\n    acceptance:\n      - id: AC1\n        text: Changed requirement\n        method: automated\n        check: unit\n');
@@ -272,5 +277,5 @@ export function runWorkflowSuite(version = 'unknown'): EvalReport {
     } finally { rmSync(root, { recursive: true, force: true }); }
     samples.push({ case_id: fault, critical: true, outcome, completed: outcome === 'pass', duration_ms: performance.now() - started, manual_interventions: null, detail });
   }
-  return { schema_version: 1, tool_version: version, protocol_hash: hash('workflow-fault-v2'), fixture_hash: hash({ cases: WORKFLOW_IDS, fixture_schema: 2, acceptance: ['current-acceptance', 'current-worktree', 'intact-artifact', 'manual-confirmation', 'mutual-exclusion', 'spec-baseline', 'resume-next-command', 'usage-fail-open', 'archive-roll-forward'], check: 'unit:true', method: 'automated-or-manual' }), at: new Date().toISOString(), samples, tokens: null, cost: null, cost_source: null };
+  return { schema_version: 1, tool_version: version, protocol_hash: hash('workflow-fault-v3'), fixture_hash: hash({ cases: WORKFLOW_IDS, fixture_schema: 3, acceptance: ['current-acceptance', 'code-change-flagged', 'intact-artifact', 'archive-acceptance', 'archive-checks', 'mutual-exclusion', 'spec-baseline', 'resume-next-command', 'usage-fail-open', 'archive-roll-forward'], check: 'unit:true', method: 'automated-or-manual' }), at: new Date().toISOString(), samples, tokens: null, cost: null, cost_source: null };
 }

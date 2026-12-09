@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { addFeedback, configureUsage, exportUsage, finishUsage, getCandidate, listCandidates, maybeReport, pruneUsage, resolveCandidate, startUsage, usageReport } from '../src/usage.ts';
 const root = () => { const r = mkdtempSync(join(tmpdir(), 'tenon-usage-')); mkdirSync(join(r,'.tenon'),{recursive:true}); writeFileSync(join(r,'.tenon','project.yaml'),'schema_version: 1\n'); return r; };
-const input = { tool_version:'0.2.0', command:'verify', change_id:'change-1' };
+const input = { tool_version:'0.2.0', command:'status', change_id:'change-1' };
 const json = (file:string) => JSON.parse(readFileSync(file,'utf8'));
 
 test('usage 独立原子文件、缺少结束保持 unknown、仅保存白名单', () => {

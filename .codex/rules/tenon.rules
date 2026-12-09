@@ -7,9 +7,3 @@ prefix_rule(
     match = ["tenon approve demo", "tenon archive demo", "tenon review"],
     not_match = ["tenon status", "tenon wiki lint"],
 )
-
-prefix_rule(
-    pattern = ["tenon", "evidence", "confirm"],
-    decision = "forbidden",
-    justification = "人工证据只能由人在自己的终端确认",
-)

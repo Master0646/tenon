@@ -14,16 +14,17 @@ import { AGENTS, detectAgents, guessAgents, installAgents, parseAgents, type Age
 import { check, checkCodeRepo } from './check.ts';
 import { lintWiki } from './wiki.ts';
 import { renderRequirement } from './requirement.ts';
+import { formatStageSession, stageSession } from './stages.ts';
 import { render, reviewIssues } from './render.ts';
 import { reviewServer } from './review.ts';
-import { applyStart, taskDone, verify } from './exec.ts';
-import { commitArchive, discardArchive, pendingTx, stageArchive } from './archive.ts';
+import { applyStart, taskDone } from './exec.ts';
+import { archiveSummary, commitArchive, discardArchive, pendingTx, stageArchive } from './archive.ts';
 import { fileURLToPath } from 'node:url';
-import { recordEvidence, confirmEvidence, evidenceMatrix } from './evidence.ts';
+import { recordEvidence, evidenceMatrix } from './evidence.ts';
 import { startUsage, finishUsage, configureUsage, pruneUsage, addFeedback, usageReport, exportUsage, getCandidate, listCandidates, resolveCandidate } from './usage.ts';
 import { runWorkflowSuite, compareReports, readReport } from './evaluate.ts';
 import { join, resolve } from 'node:path';
-import { DevflowError, approvalCycle, changeDir, dfOf, doneTasks, readEvents, withWorktreeLock, listChanges, repoRoot, requireChange, requireInit, reviewedFiles, type Issue } from './core.ts';
+import { DevflowError, approvalCycle, changeDir, dfOf, doneTasks, implementedTasks, readEvents, withWorktreeLock, listChanges, repoRoot, requireChange, requireInit, reviewedFiles, type Issue } from './core.ts';
 import { init, newChange } from './init.ts';
 import { approve, decisionAnswers, deriveStatus, humanTodo, listArchived, prepareApproval, staleHours, staleText } from './status.ts';
 import { loadTasks, validateChange, validateProject } from './validate.ts';
@@ -35,7 +36,6 @@ const HELP = `tenon ${VERSION}
 
   resume <id>         显示当前进度、证据缺口与下一步
   evidence add <id> --file <json>   记录验收证据
-  evidence confirm <id> <evidence-id>  人工确认（仅限人的终端）
   usage configure --off | --on     控制本地使用记录
   usage report [--since YYYY-MM-DD]  本地使用报告
   usage feedback <id> --file <json>  记录使用反馈
@@ -45,7 +45,7 @@ const HELP = `tenon ${VERSION}
   improve resolve <candidate-id> --report <path>  关联优化结果
   eval run --suite workflow           运行隔离故障评测
   eval compare <baseline> <candidate>  比较固定协议报告
-  doctor               检查环境、hook、Agent 文件与验证命令，并给出修复命令
+  doctor               检查环境、hook、Agent 文件与检查命令，并给出修复命令
   --version            显示版本号
   init [--agents a,b]  在当前 Git 项目创建 .tenon/（旧项目沿用 .devflow/）、安装 pre-commit hook，
                        并为 Agent 生成技能与入口片段（默认：检测到的 Agent；
@@ -54,19 +54,20 @@ const HELP = `tenon ${VERSION}
   new <id>             生成变更目录骨架
   wiki lint            校验知识页的引用、链接与是否过期
   req render <目录> [-o f]  把需求目录（<数据目录>/requirements/<章节>/）渲染成离线 html
+  session <阶段> [目标]  给出该阶段新会话要用的模型、档位、标题、分组和首条消息（阶段：intake propose apply scan rescue）
                        （默认 <数据目录>/runtime/rendered/requirements/<章节>.html）
   validate <id>        校验变更文件是否齐全、格式正确
   status [id] [--all]  显示变更的派生状态；--all 同时列出已归档的变更
   render <id> [-o f]   从被审文件生成离线审查页（默认 <数据目录>/runtime/rendered/<id>.html）
   review [id]          启动本地审查台（只能由人在交互终端中运行）：在浏览器里批准、
-                       确认人工证据、归档；保持终端打开，Ctrl+C 结束
-  wait <id> [--timeout 秒]  等人批准、确认证据、归档或发来批注后退出（Agent 在后台运行；默认 1800 秒）
+                       验收归档；保持终端打开，Ctrl+C 结束
+  wait <id> [--timeout 秒]  等人批准、归档或发来批注后退出（Agent 在后台运行；默认 1800 秒）
   approve <id> [--hash h]  批准变更并绑定内容哈希（只能由人在交互终端中运行）；
                        --hash 为审查页上的哈希前缀，一致时直接批准
   apply <id> --start   记录开工（状态须为 approved）
   task done <id> <T>   记录任务完成
-  verify <id>          运行 project.yaml 声明的验证命令并记录结果
-  archive <id>         合并规范增量并归档变更（只能由人在交互终端中运行；中断后重跑即继续）
+  archive <id>         运行 project.yaml 的检查、列出验收证据，人确认后合并规范增量并归档
+                       （只能由人在交互终端中运行；归档即认可全部验收证据；中断后重跑即继续）
   check [--staged]     门禁检查（pre-commit hook 与 CI 使用）
   check --staged --project <dir>  在 code_roots 的代码仓库里检查暂存改动（代码仓库的 hook 使用）
   guard                供 Codex 的 PreToolUse 钩子调用：从标准输入读 JSON，拦截人专属命令和改 specs/、events.jsonl 的补丁
@@ -160,12 +161,12 @@ async function dispatch(): Promise<number> {
       const state = deriveStatus(root, id);
       const evidence = evidenceMatrix(root, id);
       const missing = evidence.filter((e) => e.status !== 'valid');
-      let next = state.status === 'draft' || state.status === 'rebase_required' ? `tenon render ${id}` : state.status === 'approved' ? `tenon apply ${id} --start` : state.status === 'ready_to_archive' ? `tenon archive ${id}` : `tenon verify ${id}`;
+      let next = state.status === 'draft' || state.status === 'rebase_required' ? `tenon render ${id}` : state.status === 'approved' ? `tenon apply ${id} --start` : state.status === 'ready_to_archive' ? `等人验收归档：tenon wait ${id}` : `tenon status ${id}`;
+      const blockers = missing.filter((e) => ['missing', 'stale', 'invalid'].includes(e.status));
       if (state.reason.includes('快照')) next = '从 Git 恢复批准快照后重新运行 resume';
-      else if (['applying', 'needs_fix'].includes(state.status) && missing[0]?.status === 'unconfirmed') next = `tenon evidence confirm ${id} ${missing[0].evidence_id}`;
-      else if (['applying', 'needs_fix'].includes(state.status) && missing.length && !/重新验证|尚未验证|fail|unknown/.test(state.reason)) next = `tenon evidence add ${id} --file <${missing[0].acceptance}-evidence.json>`;
-      else if (state.status === 'applying' && !missing.length && state.reason.includes('任务')) {
-        const done = doneTasks(root, id);
+      else if (['applying', 'needs_fix'].includes(state.status) && blockers.length) next = `tenon evidence add ${id} --file <${blockers[0].acceptance}-evidence.json>`;
+      else if (state.status === 'applying' && (state.tasks.implemented ?? state.tasks.done) < state.tasks.total) {
+        const done = state.tasks.implemented !== undefined ? implementedTasks(root, id) : doneTasks(root, id);
         const task = loadTasks(root, id).find((t) => !done.has(t.id) && (t.depends_on ?? []).every((d) => done.has(d)));
         if (task) next = `tenon task done ${id} ${task.id}`;
       }
@@ -186,9 +187,8 @@ async function dispatch(): Promise<number> {
       const id = requireChange(root, positionals[2]);
       const state = deriveStatus(root, id);
       if (!['applying', 'needs_fix', 'ready_to_archive'].includes(state.status) || state.reason.includes('快照')) throw new DevflowError('当前状态不允许记录证据', state.reason);
-      if (arg === 'confirm') { requireHuman('evidence confirm'); console.log(JSON.stringify(confirmEvidence(root, id, positionals[3] ?? ''), null, 2)); }
-      else if (arg === 'add' && opts.file) console.log(JSON.stringify(recordEvidence(root, id, JSON.parse(readFileSync(resolve(opts.file), 'utf8'))), null, 2));
-      else throw new DevflowError('用法：evidence add <id> --file <json> 或 evidence confirm <id> <evidence-id>');
+      if (arg === 'add' && opts.file) console.log(JSON.stringify(recordEvidence(root, id, JSON.parse(readFileSync(resolve(opts.file), 'utf8'))), null, 2));
+      else throw new DevflowError('用法：evidence add <id> --file <json>（人工证据由人在归档时一并认可，没有单独的确认命令）');
       return 0;
     }
     case 'usage': {
@@ -264,6 +264,12 @@ async function dispatch(): Promise<number> {
       else console.log(`✓ ${r.file}`);
       return 0;
     }
+    case 'session': {
+      requireInit(root);
+      const r = stageSession(root, arg, positionals[2]);
+      console.log(opts.json ? JSON.stringify(r, null, 2) : formatStageSession(r));
+      return 0;
+    }
     case 'new': {
       const files = newChange(root, arg, opts.schema === undefined ? 2 : Number(opts.schema));
       if (opts.json) console.log(JSON.stringify({ files }, null, 2));
@@ -310,8 +316,8 @@ async function dispatch(): Promise<number> {
       const id = requireChange(root, arg);
       const seconds = opts.timeout === undefined ? 1800 : Number(opts.timeout);
       if (!Number.isFinite(seconds) || seconds <= 0) throw new DevflowError('--timeout 必须是正数（秒）');
-      // 只有人能产生这三类事件；归档后变更目录被移走
-      const acted = () => (existsSync(changeDir(root, id)) ? readEvents(root, id).filter((e) => ['approved', 'evidence-confirmed', 'archived'].includes(e.type)).length : Infinity);
+      // 只有人能产生这两类事件；归档后变更目录被移走
+      const acted = () => (existsSync(changeDir(root, id)) ? readEvents(root, id).filter((e) => ['approved', 'archived'].includes(e.type)).length : Infinity);
       const start = acted();
       const deadline = Date.now() + seconds * 1000;
       // 审查台据此显示「Agent 正在等待」；被杀掉时标记会残留，审查台按进程是否存活判断
@@ -327,7 +333,7 @@ async function dispatch(): Promise<number> {
             return 0;
           }
           if (Date.now() >= deadline) {
-            console.log(`等待超时：${id} 还没有新的人工操作（批准、确认证据、归档或批注）`);
+            console.log(`等待超时：${id} 还没有新的人工操作（批准、归档或批注）`);
             return 1;
           }
           await sleep(2000);
@@ -385,19 +391,6 @@ async function dispatch(): Promise<number> {
       else console.log(`✓ ${task} 已完成；任务 ${st.tasks.done}/${st.tasks.total}`);
       return 0;
     }
-    case 'verify': {
-      const r = verify(root, arg!);
-      if (opts.json) console.log(JSON.stringify(r, null, 2));
-      else {
-        for (const c of r.checks) {
-          console.log(`${c.exit === 0 ? '✓' : '✗'} ${c.name}  退出码 ${c.exit ?? '—'}  ${(c.ms / 1000).toFixed(1)}s${c.note ? `  ${c.note}` : ''}`);
-          if (c.exit !== 0) console.log(`    日志：${c.log}`);
-          if (c.quiet) console.warn(`! ${c.name} 没有任何输出：日志无法用来核对证据（去掉 -q 之类的静默参数，让它打印跑了哪些测试）`);
-        }
-        console.log(`配置检查结果：${r.result}${r.note ? `（${r.note}）` : ''}；状态：${deriveStatus(root, arg!).status}`);
-      }
-      return r.result === 'pass' ? 0 : 1;
-    }
     case 'archive': {
       requireHuman('archive');
       requireInit(root);
@@ -405,11 +398,8 @@ async function dispatch(): Promise<number> {
       if (pendingTx(root, arg)) {
         console.log(`发现 ${arg} 未完成的归档事务，继续执行剩余步骤`);
       } else {
-        const tx = stageArchive(root, arg);
-        console.log(`变更：${arg}  归档人：${tx.actor}`);
-        console.log('将写入：');
-        for (const w of tx.writes) console.log(`  ${w.to}`);
-        console.log(`将移动：${tx.move.from} → ${tx.move.to}`);
+        console.log('运行 project.yaml 的检查…');
+        console.log(archiveSummary(root, stageArchive(root, arg)).join('\n'));
         if (!(await confirm('确认归档？输入 y 确认：'))) {
           discardArchive(root, arg);
           return 1;
@@ -448,9 +438,9 @@ async function main(): Promise<number> {
   const before = state();
   let approval_id: string | undefined;
   try { if (before) approval_id = approvalCycle(root, changeId!).approval_id.replace(':', '-'); } catch { /* reporting cannot block commands */ }
-  const handle = internal ? undefined : startUsage(root, { tool_version: VERSION, command: cmd ?? 'help', subcommand: ['task', 'evidence', 'wiki', 'req'].includes(cmd ?? '') ? arg : undefined, change_id: before || cmd === 'new' ? changeId : undefined, approval_id, status_before: before?.status });
+  const handle = internal ? undefined : startUsage(root, { tool_version: VERSION, command: cmd ?? 'help', subcommand: ['task', 'evidence', 'wiki', 'req', 'session'].includes(cmd ?? '') ? arg : undefined, change_id: before || cmd === 'new' ? changeId : undefined, approval_id, status_before: before?.status });
   try {
-    const mutate = ['apply', 'task', 'verify', 'approve', 'archive', 'evidence'].includes(cmd ?? '');
+    const mutate = ['apply', 'task', 'approve', 'archive', 'evidence'].includes(cmd ?? '');
     // Interactive confirmation keeps the worktree lock until the command finishes.
     let code: number;
     if (mutate) {

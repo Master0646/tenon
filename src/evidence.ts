@@ -1,10 +1,10 @@
 // 验收证据只证明检查有来源；业务覆盖充分性由审查者判断。
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
 import {
-  dfOf, DevflowError, appendEvent, approvalCycle, git, hashFiles, requireChange, requireInit,
+  dfOf, DevflowError, appendEvent, approvalCycle, hashFiles, requireChange, requireInit,
   readEvents, reviewedFiles, rootOf, sha256, worktreeHash, type DevflowEvent,
 } from './core.ts';
 import { loadTasks } from './validate.ts';
@@ -14,10 +14,12 @@ type Recorded = Extract<DevflowEvent, { type: 'evidence-recorded' }>;
 interface Condition { id: string; text: string; method: 'automated' | 'manual'; check?: string }
 export interface EvidenceRow {
   task: string; acceptance: string; text: string; method: string;
-  status: 'valid' | 'missing' | 'stale' | 'unconfirmed' | 'invalid';
+  status: 'valid' | 'missing' | 'stale' | 'invalid';
   evidence_id?: string; worktree_hash?: string; reason?: string;
-  /** 自动证据的日志引文是否已核对；人工证据与缺证据时为 — */
-  log_check: '已核对' | '未核对' | '—';
+  /** 记录证据之后代码又有改动：证据仍算数，归档时由人复核 */
+  code_changed?: boolean;
+  /** 自动证据写了日志原文时，归档运行检查时核对；其他情况为 — */
+  log_check: '归档时核对' | '—';
   /** 给人看的依据：自动项是测试文件与日志原文，人工项是实际观察 */
   basis?: string;
 }
@@ -55,18 +57,6 @@ function safeFile(root: string, path: unknown): string {
     throw new DevflowError(`文件不存在或不可读：${rel}`);
   }
   return abs;
-}
-
-/** 在本变更的验证日志里找内容哈希与运行记录一致的那份；日志目录以验证开始时刻命名，与事件时间对不上，所以按哈希找 */
-function findLog(root: string, id: string, check: string, hash: string): string | undefined {
-  const dir = join(root, dfOf(root), 'runtime', 'verify', id);
-  if (!existsSync(dir)) return undefined;
-  for (const stamp of readdirSync(dir)) {
-    const f = join(dir, stamp, `${check}.log`);
-    if (!existsSync(f)) continue;
-    const buf = readFileSync(f);
-    if (sha256(buf) === hash) return buf.toString('utf8');
-  }
 }
 
 function conditions(root: string, id: string, task?: string): { task: string; condition: Condition }[] {
@@ -107,7 +97,7 @@ export function recordEvidence(root: string, id: string, input: unknown): Record
   const cycle = active(root, id);
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new DevflowError('证据输入必须是 JSON 对象');
   const value = input as Record<string, unknown>;
-  const allowed = new Set(['task', 'acceptance', 'kind', 'summary', 'verify_run', 'check', 'test', 'assertion', 'log_quote', 'procedure', 'expected', 'observed', 'artifacts']);
+  const allowed = new Set(['task', 'acceptance', 'kind', 'summary', 'check', 'test', 'assertion', 'log_quote', 'procedure', 'expected', 'observed', 'artifacts']);
   for (const key of Object.keys(value)) if (!allowed.has(key)) throw new DevflowError(`未知证据字段：${key}`);
   const task = text(value.task, 'task', 128);
   const acceptance = text(value.acceptance, 'acceptance', 128);
@@ -122,36 +112,46 @@ export function recordEvidence(root: string, id: string, input: unknown): Record
     summary: text(value.summary, 'summary'), artifacts: [], condition_hash: conditionHash(root, found.condition),
   };
   if (kind === 'automated') {
-    event.verify_run = text(value.verify_run, 'verify_run', 128);
     event.check = text(value.check, 'check', 128);
-    const run = cycle.events.findLast((e) => e.type === 'verified' && e.run_id === event.verify_run);
-    if (run?.type !== 'verified' || run.diff_hash !== currentHash || run.result === 'unknown' ||
-        (run.approval_id !== undefined && run.approval_id !== cycle.approval_id) ||
-        event.check !== found.condition.check || !run.checks.some((c) => c.name === event.check && c.exit === 0)) {
-      throw new DevflowError('自动证据必须引用本轮批准、当前代码下成功的指定验证检查');
-    }
+    if (event.check !== found.condition.check) throw new DevflowError(`自动证据的 check 必须是验收条件指定的 ${found.condition.check}`);
     event.test = text(value.test, 'test', 1024);
     safeFile(root, event.test);
     event.assertion = text(value.assertion, 'assertion');
+    // 日志原文在归档运行检查时核对（archive.ts 的 runChecks）
     if (value.log_quote !== undefined) {
       const quote = text(value.log_quote, 'log_quote', 300);
       if (quote.includes('\n')) throw new DevflowError('log_quote 只能是一行');
-      const logHash = run.checks.find((c) => c.name === event.check)?.log_hash;
-      const log = logHash ? findLog(root, id, event.check, logHash) : undefined;
-      if (log === undefined) throw new DevflowError(`找不到验证运行 ${event.verify_run} 的 ${event.check} 日志，或日志已被改动`, '重新运行 tenon verify');
-      if (!log.includes(quote)) throw new DevflowError(`log_quote 不在 ${event.check} 的日志中`, '从日志里原样复制一行');
       event.log_quote = quote;
-      event.quote_checked = true;
     }
   } else {
     event.procedure = text(value.procedure, 'procedure');
     event.expected = text(value.expected, 'expected');
     event.observed = text(value.observed, 'observed');
+    event.scope_version = 1;
+    event.scope_paths = ['<all-code-roots>'];
+    event.scope_hash = sha256(currentHash);
+    event.scope_policy_hash = sha256('full-worktree-v1');
   }
   const artifacts = value.artifacts ?? [];
   if (!Array.isArray(artifacts) || artifacts.length > 10) throw new DevflowError('artifacts 必须是最多 10 个仓库内文件路径的数组');
   // 先验证所有输入，再复制；输入文件的文本永远不会被作为命令执行。
   const files = artifacts.map((file) => safeFile(root, file));
+  const artifactSources = files.map((file, i) => ({ path: String(artifacts[i]), hash: sha256(readFileSync(file)) }));
+  event.evidence_version = 2;
+  event.content_hash = sha256(JSON.stringify({
+    task, acceptance, kind, condition_hash: event.condition_hash, summary: event.summary,
+    check: event.check ?? null, test: event.test ?? null,
+    assertion: event.assertion ?? null, log_quote: event.log_quote ?? null,
+    procedure: event.procedure ?? null, expected: event.expected ?? null, observed: event.observed ?? null,
+    artifacts: artifactSources.sort((a, b) => a.path.localeCompare(b.path)),
+    scope_version: event.scope_version ?? null, scope_hash: event.scope_hash ?? null, scope_policy_hash: event.scope_policy_hash ?? null,
+    scope_paths: event.scope_paths ?? null,
+  }));
+  const current = readEvents(root, id).findLast((e) => e.type === 'evidence-recorded' && e.task === task && e.acceptance === acceptance);
+  if (current?.type === 'evidence-recorded' && current.worktree_hash === currentHash && current.condition_hash === event.condition_hash && current.content_hash === event.content_hash && !artifactProblem(root, current)) {
+    const row = evidenceMatrix(root, id).find((r) => r.task === task && r.acceptance === acceptance);
+    if (row?.status === 'valid') return current;
+  }
   const dir = join(root, dfOf(root), 'evidence', id, event.evidence_id);
   let created = false;
   try {
@@ -166,29 +166,12 @@ export function recordEvidence(root: string, id: string, input: unknown): Record
       copyFileSync(file, join(root, path));
       event.artifacts.push({ path, hash: sha256(readFileSync(join(root, path))) });
     });
-    if (currentHash !== worktreeHash(root)) throw new DevflowError('记录证据期间代码变化，请重新验证');
+    if (currentHash !== worktreeHash(root)) throw new DevflowError('记录证据期间代码变化，请重新记录');
     appendEvent(root, id, event);
   } catch (e) {
     if (created) rmSync(dir, { recursive: true, force: true });
     throw e;
   }
-  return event;
-}
-
-export function confirmEvidence(root: string, id: string, evidenceId: string): DevflowEvent {
-  const cycle = active(root, id);
-  const recorded = readEvents(root, id).find((e) => e.type === 'evidence-recorded' && e.evidence_id === evidenceId);
-  const condition = recorded?.type === 'evidence-recorded' ? conditions(root, id, recorded.task).find((c) => c.condition.id === recorded.acceptance)?.condition : undefined;
-  // 旧批准下记录的证据：验收条件没变才可以继续确认
-  if (recorded?.type !== 'evidence-recorded' || recorded.kind !== 'manual' || !condition || (recorded.approval_id !== cycle.approval_id && recorded.condition_hash !== conditionHash(root, condition))) {
-    throw new DevflowError('本轮批准没有该人工证据');
-  }
-  const hash = worktreeHash(root);
-  if (recorded.worktree_hash !== hash || artifactProblem(root, recorded)) throw new DevflowError('证据已失效，请重新建立');
-  const actor = git(root, ['config', 'user.name']).trim();
-  if (!actor) throw new DevflowError('请先配置 git user.name');
-  const event: DevflowEvent = { type: 'evidence-confirmed', at: new Date().toISOString(), evidence_id: evidenceId, approval_id: cycle.approval_id, worktree_hash: hash, actor };
-  appendEvent(root, id, event);
   return event;
 }
 
@@ -210,25 +193,18 @@ export function evidenceMatrix(root: string, id: string): EvidenceRow[] {
     if (event?.type !== 'evidence-recorded') return row;
     row.evidence_id = event.evidence_id;
     row.worktree_hash = event.worktree_hash;
-    if (event.kind === 'automated') row.log_check = event.quote_checked ? '已核对' : '未核对';
+    if (event.kind === 'automated' && event.log_quote) row.log_check = '归档时核对';
     row.basis = event.kind === 'automated'
-      ? `自动：${event.test ?? ''}${event.log_quote ? `；日志「${event.log_quote}」${event.quote_checked ? '已核对' : '未核对'}` : '；日志未核对'}`
+      ? `自动：${event.test ?? ''}${event.log_quote ? `；日志「${event.log_quote}」归档时核对` : ''}`
       : `人工：${event.observed ?? ''}`;
-    // 旧批准下的证据：验收条件（含检查命令）没变、代码没变时沿用，不用重录
-    const carried = event.approval_id !== cycle.approval_id;
-    if ((carried && event.condition_hash !== conditionHash(root, condition)) || event.worktree_hash !== hash) return { ...row, status: 'stale', reason: '验收条件或代码已变化，需要重新验证' };
+    // 旧批准下的证据：验收条件（含检查命令）没变就沿用。代码改动不让证据失效，只标出来给人在归档时复核
+    if (event.approval_id !== cycle.approval_id && event.condition_hash !== conditionHash(root, condition)) return { ...row, status: 'stale', reason: '验收条件已变化，需要重新记录' };
+    if (event.worktree_hash !== hash) row.code_changed = true;
     const badArtifact = artifactProblem(root, event);
     if (badArtifact) return { ...row, status: 'invalid', reason: badArtifact };
     if (event.kind !== condition.method) return { ...row, status: 'invalid', reason: '验收方式不一致' };
-    if (event.kind === 'automated') {
-      const run = all.find((e) => e.type === 'verified' && e.run_id === event.verify_run);
-      if (run?.type !== 'verified' || run.diff_hash !== hash || run.result === 'unknown' || event.check !== condition.check || !run.checks.some((c) => c.name === event.check && c.exit === 0)) {
-        return { ...row, status: 'invalid', reason: '指定检查没有有效成功记录' };
-      }
-    } else if (!all.some((e) => e.type === 'evidence-confirmed' && e.evidence_id === event.evidence_id && e.worktree_hash === hash)) {
-      return { ...row, status: 'unconfirmed', reason: '等待人工确认' };
-    }
-    return { ...row, status: 'valid', reason: undefined };
+    if (event.kind === 'automated' && event.check !== condition.check) return { ...row, status: 'invalid', reason: '证据引用的检查与验收条件不一致' };
+    return { ...row, status: 'valid', reason: row.code_changed ? '记录后代码有改动，归档前请复核' : undefined };
   });
 }
 

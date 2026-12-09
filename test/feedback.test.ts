@@ -133,20 +133,25 @@ test('AC4 变更页含批注脚本且哈希已登记、无行内事件处理器�
     const csp = /Content-Security-Policy" content="([^"]*)"/.exec(html)![1];
     assert.ok(csp.includes(`'sha256-${createHash('sha256').update(fb).digest('base64')}'`));
     assert.doesNotMatch(html, /\son[a-z]+="/);
-    assert.match(html, /data-fb="pin"/);
+    assert.match(html, /class="df-note" popover="auto" role="dialog"/);
+    assert.match(html, /aria-label="批注内容"/);
   } finally { server.close(); }
   assert.doesNotMatch(renderHtml(dir, ID).html, /df-notes|data-fb=/);
 });
 
-test('AC7 审查台隐藏渲染器的回复、标注模式与面板评论，每个面板加批注按钮；离线审查页的回复改叫批注', async () => {
+test('AC7 审查台选中文字后就地批注，支持跨面板选取；离线审查页的回复改叫批注', async () => {
   const dir = repo();
   const { server, page } = await start(dir);
   try {
     const html = await page();
     assert.match(html, /\.am-btn--reply,\.am-btn--remark,\.am-btn--remark-clear,\.am-comment,\.am-comment-btn,\.am-reply,\.am-reply-bar[^{]*\{display:none!important\}/);
     const fb = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).find((s) => s.includes('df-notes:'))!;
-    assert.match(fb, /querySelectorAll\('\.am-panel'\)[\s\S]*df-panel-note[\s\S]*quote: '整个面板'/);
-    assert.match(fb, /stopPropagation/); // 点按钮不折叠面板
+    assert.doesNotMatch(html, /df-panel-note|df-pin|整个面板/);
+    assert.match(fb, /addEventListener\('pointerup'/);
+    assert.match(fb, /addEventListener\('keyup'/);
+    assert.match(fb, /\[start, end\]\.filter\(Boolean\)/);
+    assert.match(fb, /note\.showPopover\(\)/);
+    assert.match(fb, /CSS\.highlights\.set\('df-quote'/);
   } finally { server.close(); }
   const offline = renderHtml(dir, ID).html;
   const btn = /<button class="am-btn am-btn--reply"[^>]*>([^<]*)<\/button>/.exec(offline)!;

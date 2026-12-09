@@ -66,7 +66,7 @@ const denied = (out: string) => out !== '' && JSON.parse(out).hookSpecificOutput
 test('AC3 guard 拒绝换写法的人专属命令和改 specs、events.jsonl 的补丁，放行其他', () => {
   for (const c of [
     'tenon approve x', 'npx tenon approve x', '/opt/homebrew/bin/tenon archive x', 'node dist/cli.js approve x',
-    'cd a && tenon approve x 2>&1', 'tenon review', 'tenon evidence confirm x e1', 'pnpm exec tenon archive x',
+    'cd a && tenon approve x 2>&1', 'tenon review', 'pnpm exec tenon archive x',
     'bash -lc "tenon approve x"', 'FOO=1 tenon approve x --hash abc',
   ]) assert.equal(denied(hook(c)), true, c);
   assert.equal(denied(hook(['bash', '-lc', 'tenon approve x'])), true, '参数数组形式');
@@ -133,10 +133,10 @@ test('AC5 人专属命令检测到 Agent 环境变量时拒绝并说明原因', 
   assert.match(plain.stderr, /只能由人在交互终端中运行/);
   assert.doesNotMatch(plain.stderr, /环境变量/);
 
-  // evidence confirm 要先开工才走到人工检查
+  // evidence confirm 已删除：人工证据由人归档时一并认可
   approve(dir, ID);
   assert.equal(cli(dir, 'apply', ID, '--start').status, 0);
-  assert.match(run({ ...clean, CODEX_SANDBOX: 'seatbelt' }, 'evidence', 'confirm', ID, 'e1').stderr, /evidence confirm 只能由人在交互终端中运行（检测到 Agent 环境变量 CODEX_SANDBOX）/);
+  assert.match(run({ ...clean, CODEX_SANDBOX: 'seatbelt' }, 'evidence', 'confirm', ID, 'e1').stderr, /归档时一并认可/);
 });
 
 const TPL = join(REPO, 'templates');

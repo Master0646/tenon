@@ -1,10 +1,11 @@
 {"schema_version":1,"id":"workflow-v1","cases":[
 {"id":"missing-evidence","expected":"archive-blocked"},
-{"id":"stale-code","expected":"evidence-stale"},
+{"id":"code-changed","expected":"evidence-flagged"},
 {"id":"old-approval","expected":"completion-reset"},
 {"id":"modified-artifact","expected":"archive-blocked"},
 {"id":"missing-artifact","expected":"archive-blocked"},
-{"id":"manual-unconfirmed","expected":"archive-blocked"},
+{"id":"manual-evidence","expected":"ready-without-confirm"},
+{"id":"check-failed","expected":"archive-blocked"},
 {"id":"concurrent-apply","expected":"one-success"},
 {"id":"spec-conflict","expected":"rebase_required"},
 {"id":"archive-interrupted","expected":"resume-without-duplicate-event"},

@@ -39,6 +39,8 @@ test('installAgents：两种 Agent 的技能、入口片段、禁止规则；重
   assert.deepEqual(s.permissions.allow, ['Bash(ls *)']);
   assert.deepEqual(s.permissions.deny, ['Bash(rm *)', ...CLAUDE_DENY]);
   assert.match(read(dir, '.codex/rules/tenon.rules'), /forbidden/);
+  // evidence confirm 已删除，不再生成它的禁止规则
+  for (const f of ['.claude/settings.json', '.codex/rules/tenon.rules']) assert.doesNotMatch(read(dir, f), /evidence.*confirm/, f);
   assert.deepEqual(detectAgents(dir), ['claude', 'codex']);
 });
 
@@ -49,6 +51,39 @@ test('installAgents：settings.json 不合法时不覆盖，给出警告', () =>
   assert.equal(read(dir, '.claude/settings.json'), '{ 坏的');
   assert.match(r.warnings.join(), /不是合法的 JSON/);
   assert.equal(existsSync(join(dir, '.agents')), false);
+});
+
+test('init 与 update：先选择任务模式，完整 Tenon 才进入阶段流程', () => {
+  const dir = makeRepo();
+  write(dir, 'AGENTS.md', '# 项目约定\n');
+  assert.equal(cli(dir, 'init', '--agents', 'claude,codex').status, 0);
+
+  const checkModes = () => {
+    for (const file of ['AGENTS.md', 'CLAUDE.md']) {
+      const entry = read(dir, file);
+      assert.ok(entry.indexOf('工作流选择') < entry.indexOf('阶段与会话'), file);
+      assert.match(entry, /只询问一次.*“直接修改”“简短方案确认”“完整 Tenon”/);
+      assert.match(entry, /等待用户回答后执行所选模式/);
+      assert.match(entry, /选择按任务沿用.*局部修正和验证重试继续当前模式/);
+      assert.match(entry, /明确调用 `tenon-propose`、`tenon-apply`，都视为已选择对应模式/);
+      assert.match(entry, /阶段与会话。完整 Tenon 模式下/);
+      assert.match(entry, /跨阶段交接消息带上已选模式与变更 ID/);
+    }
+    for (const base of ['.agents/skills', '.claude/skills']) {
+      for (const skill of ['tenon-propose', 'tenon-apply']) {
+        const text = read(dir, `${base}/${skill}/SKILL.md`);
+        assert.match(text, /description: 用户已选择完整 Tenon 流程/);
+        assert.match(text, /先按入口说明确认工作流选择/);
+      }
+    }
+  };
+
+  checkModes();
+  write(dir, 'AGENTS.md', '# 项目约定\n\n<!-- tenon:begin（由 tenon 生成；tenon update 会覆盖本段） -->\n旧入口\n<!-- tenon:end -->\n');
+  assert.equal(cli(dir, 'update').status, 0);
+  checkModes();
+  assert.match(read(dir, 'AGENTS.md'), /^# 项目约定/);
+  assert.doesNotMatch(read(dir, 'AGENTS.md'), /旧入口/);
 });
 
 test('parseAgents 与 CLI update', () => {

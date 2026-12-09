@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { evidenceIssues, evidenceMatrix } from './evidence.ts';
 import {
   dfOf, DevflowError, appendEvent, parseEvents, changedPaths, currentSpecHash, git, hashFiles, headCommit, readEvents,
-  requireChange, requireInit, reviewedFiles, specCaps, worktreeHash, changeSchema, approvalCycle, doneTasks, sha256, codeRoots, splitPaths, staleLimit, type DevflowEvent,
+  requireChange, requireInit, reviewedFiles, specCaps, worktreeHash, changeSchema, approvalCycle, doneTasks, implementedTasks, sha256, codeRoots, splitPaths, staleLimit, type DevflowEvent,
 } from './core.ts';
 import { loadChangeMeta, loadTasks, validateChange } from './validate.ts';
 import { lintWiki } from './wiki.ts';
@@ -32,9 +32,9 @@ export interface ChangeStatus {
   id: string;
   status: Status;
   reason: string;
-  tasks: { done: number; total: number };
-  /** applying 的细分：未验证 / 验证后代码有改动 / 验证通过但任务没做完或证据失效 */
-  stage?: 'unverified' | 'code-changed' | 'tasks-left';
+  tasks: { done: number; total: number; implemented?: number };
+  /** applying 的细分：任务没做完或验收证据缺失、失效 */
+  stage?: 'tasks-left';
 }
 
 type Of<T extends DevflowEvent['type']> = Extract<DevflowEvent, { type: T }>;
@@ -46,8 +46,8 @@ export function deriveStatus(root: string, id: string): ChangeStatus {
   const taskIds = loadTasks(root, id).map((t) => t.id);
   const cycle = approvalCycle(root, id);
   const v2 = changeSchema(root, id) === 2;
-  const done = doneTasks(root, id);
-  const tasks = { done: taskIds.filter((t) => done.has(t) && (!v2 || !evidenceIssues(root, id, t).length)).length, total: taskIds.length };
+  const implemented = v2 ? implementedTasks(root, id) : doneTasks(root, id);
+  const tasks = { done: taskIds.filter((t) => implemented.has(t) && (!v2 || !evidenceIssues(root, id, t).length)).length, total: taskIds.length, ...(v2 ? { implemented: taskIds.filter((t) => implemented.has(t)).length } : {}) };
   const r = (status: Status, reason: string): ChangeStatus => ({ id, status, reason, tasks });
 
   if (ev.some((e) => e.type === 'archived')) return r('archived', '已归档');
@@ -64,7 +64,7 @@ export function deriveStatus(root: string, id: string): ChangeStatus {
     if ((ok.spec_base[cap] ?? null) !== currentSpecHash(root, cap)) return r('rebase_required', `规范 ${cap} 在批准后变化，需要更新 delta 并重新批准`);
   }
 
-  // 开工、验证只认最近一次批准之后的记录：重新批准意味着方案变了
+  // 开工只认最近一次批准之后的记录：重新批准意味着方案变了
   const after = cycle.events.filter((e) => ('approval_id' in e && e.approval_id === cycle.approval_id) || (!v2 && (!('approval_id' in e) || !e.approval_id)));
   if (!lastOf(after, 'apply-started')) {
     // 逐个仓库比对：本仓库用 base_commit，代码仓库用批准时记下的 base_commits（旧批准没有记，跳过）
@@ -83,12 +83,15 @@ export function deriveStatus(root: string, id: string): ChangeStatus {
       : r('approved', '已批准，可以开工');
   }
 
-  const v = lastOf(after, 'verified');
-  if (!v) return { ...r('applying', '开工后尚未验证'), stage: 'unverified' };
-  if (v.diff_hash !== worktreeHash(root)) return { ...r('applying', '验证后代码有改动，需要重新验证'), stage: 'code-changed' };
-  if (v.result !== 'pass') return r('needs_fix', `最近一次验证结果为 ${v.result}`);
+  if (v2 && (tasks.implemented ?? 0) < tasks.total) return { ...r('applying', `还有 ${tasks.total - (tasks.implemented ?? 0)} 个任务未实现完成`), stage: 'tasks-left' };
   if (tasks.done < tasks.total) return { ...r('applying', `还有 ${tasks.total - tasks.done} 个任务未完成或验收证据失效`), stage: 'tasks-left' };
-  return r('ready_to_archive', '验证通过，等待人工归档');
+  if (v2) {
+    const rows = evidenceMatrix(root, id);
+    const blockers = rows.filter((row) => ['missing', 'stale', 'invalid'].includes(row.status));
+    if (blockers.length) return { ...r('applying', `还有 ${blockers.length} 条验收证据缺失或无效`), stage: 'tasks-left' };
+  }
+  // 项目检查在归档时运行，人归档即认可全部验收证据
+  return r('ready_to_archive', '任务与验收证据齐全，等待人工验收并归档');
 }
 
 /** 已批准或已开工的变更距最后一条事件的小时数；没超过 stale_hours（默认 24）或不适用时为 null */
@@ -103,15 +106,11 @@ export const staleText = (hours: number): string => (hours < 48 ? `停滞 ${hour
 /** 这个变更现在轮到人做什么；不需要人时为 null。status 与审查台首页共用 */
 export function humanTodo(root: string, id: string, st: ChangeStatus): string | null {
   if (st.status === 'draft' || st.status === 'rebase_required') return '待你批准';
-  if (st.status === 'ready_to_archive') return '待你归档';
-  const n = ['applying', 'needs_fix'].includes(st.status) ? evidenceMatrix(root, id).filter((r) => r.status === 'unconfirmed').length : 0;
-  return n ? `待你确认 ${n} 条人工证据` : null;
+  return st.status === 'ready_to_archive' ? '待你验收归档' : null;
 }
 
 /** 审查台首页的工作节点：流程走到哪一步；human 为真表示轮到人操作 */
 export function workNode(root: string, id: string, st: ChangeStatus): { label: string; human: boolean } {
-  const n = ['applying', 'needs_fix'].includes(st.status) ? evidenceMatrix(root, id).filter((r) => r.status === 'unconfirmed').length : 0;
-  if (n) return { label: `待你确认 ${n} 条`, human: true };
   const agent = (label: string) => ({ label, human: false });
   const progress = `实现中（任务 ${st.tasks.done}/${st.tasks.total}）`;
   switch (st.status) {
@@ -119,12 +118,10 @@ export function workNode(root: string, id: string, st: ChangeStatus): { label: s
     case 'rebase_required': return { label: '待你批准', human: true };
     case 'approved': return agent('待开工');
     case 'applying':
-      if (st.stage === 'tasks-left') return agent('补证据中');
-      if (st.stage === 'code-changed' && st.tasks.done >= st.tasks.total) return agent('待重新验证');
-      return agent(progress);
+      return agent(st.tasks.implemented !== undefined && st.tasks.implemented === st.tasks.total ? '补证据中' : progress);
     case 'needs_fix': return agent('修复中');
     // 归档会被知识页错误拦住（archive.ts 的 stageArchive）：先由 Agent 更新知识页
-    case 'ready_to_archive': return lintWiki(root).issues.some((i) => i.level === 'error') ? agent('归档准备中') : { label: '待你归档', human: true };
+    case 'ready_to_archive': return lintWiki(root).issues.some((i) => i.level === 'error') ? agent('归档准备中') : { label: '待你验收归档', human: true };
     default: return agent('已归档');
   }
 }

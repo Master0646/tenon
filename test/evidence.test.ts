@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { approvalCycle, headCommit, worktreeHash } from '../src/core.ts';
+import { approvalCycle, headCommit } from '../src/core.ts';
 import { approve } from '../src/status.ts';
-import { confirmEvidence, evidenceIssues, evidenceMatrix, recordEvidence } from '../src/evidence.ts';
+import { evidenceIssues, evidenceMatrix, recordEvidence } from '../src/evidence.ts';
 import { addEvent, append, at, makeRepo, write, writeChange } from './fixture.ts';
 
 const ID = 'evidence-case';
@@ -30,44 +30,47 @@ tasks:
   write(root, 'backend/result.txt', '403, unchanged\n');
   approve(root, ID);
   addEvent(root, ID, { type: 'apply-started', at: at(), head: headCommit(root), approval_id: approvalCycle(root, ID).approval_id });
-  successfulRun(root);
   return root;
 }
-function successfulRun(root: string, runId = 'run-1') {
-  addEvent(root, ID, { type: 'verified', at: at(), run_id: runId, approval_id: approvalCycle(root, ID).approval_id, diff_hash: worktreeHash(root), result: 'pass', checks: [{ name: 'tests', exit: 0 }] });
-}
-const automatic = { task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 'Non-admin rejected', verify_run: 'run-1', check: 'tests', test: 'backend/access.test.ts', assertion: 'status equals 403 and record unchanged' };
+const automatic = { task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 'Non-admin rejected', check: 'tests', test: 'backend/access.test.ts', assertion: 'status equals 403 and record unchanged' };
 const manual = { task: 'T1', acceptance: 'AC2', kind: 'manual', summary: 'Admin UI', procedure: 'Sign in as admin, disable user', expected: 'Disabled state', observed: 'Disabled state' };
 
-test('evidence: automatic checks plus explicit manual confirmation satisfy every condition', () => {
+test('evidence: recorded automatic and manual evidence satisfy every condition without a separate confirmation', () => {
   const root = ready();
   assert.equal(evidenceIssues(root, ID).length, 2);
   recordEvidence(root, ID, automatic);
-  const evidence = recordEvidence(root, ID, manual);
-  assert.equal(evidenceMatrix(root, ID)[1].status, 'unconfirmed');
-  confirmEvidence(root, ID, evidence.evidence_id);
+  recordEvidence(root, ID, manual);
+  assert.deepEqual(evidenceMatrix(root, ID).map((r) => r.status), ['valid', 'valid']);
   assert.deepEqual(evidenceIssues(root, ID), []);
-  assert.throws(() => confirmEvidence(root, ID, 'unknown'), /没有该人工证据/);
 });
 
-test('evidence: rejects wrong runs, checks, missing assertion, unknown fields and manual method mismatch', () => {
+test('evidence: re-recording identical content is idempotent', () => {
   const root = ready();
-  assert.throws(() => recordEvidence(root, ID, { ...automatic, verify_run: 'wrong' }), /指定验证检查/);
-  assert.throws(() => recordEvidence(root, ID, { ...automatic, check: 'unapproved' }), /指定验证检查/);
+  const first = recordEvidence(root, ID, manual);
+  const before = readFileSync(join(root, `.tenon/changes/${ID}/events.jsonl`), 'utf8');
+  assert.equal(recordEvidence(root, ID, manual).evidence_id, first.evidence_id);
+  assert.equal(readFileSync(join(root, `.tenon/changes/${ID}/events.jsonl`), 'utf8'), before);
+});
+
+test('evidence: rejects wrong checks, missing assertion, unknown fields and manual method mismatch', () => {
+  const root = ready();
+  assert.throws(() => recordEvidence(root, ID, { ...automatic, verify_run: 'run-1' }), /未知证据字段：verify_run/);
+  assert.throws(() => recordEvidence(root, ID, { ...automatic, check: 'unapproved' }), /验收条件指定的 tests/);
   assert.throws(() => recordEvidence(root, ID, { ...automatic, assertion: '' }), /assertion/);
   assert.throws(() => recordEvidence(root, ID, { ...automatic, command: 'touch forbidden' }), /未知证据字段/);
   assert.throws(() => recordEvidence(root, ID, { ...manual, acceptance: 'AC1' }), /方式/);
 });
 
-test('evidence: code changes invalidate existing proof and reject stale verify runs', () => {
+test('evidence: code changes keep existing proof but flag it for review at archive', () => {
   const root = ready();
   recordEvidence(root, ID, automatic);
   append(root, 'backend/access.test.ts', ' // changed\n');
-  assert.equal(evidenceMatrix(root, ID)[0].status, 'stale');
-  assert.throws(() => recordEvidence(root, ID, automatic), /指定验证检查/);
-  successfulRun(root, 'run-2');
-  recordEvidence(root, ID, { ...automatic, verify_run: 'run-2' });
-  assert.equal(evidenceMatrix(root, ID)[0].status, 'valid');
+  const [row] = evidenceMatrix(root, ID);
+  assert.equal(row.status, 'valid');
+  assert.equal(row.code_changed, true);
+  assert.match(row.reason ?? '', /记录后代码有改动/);
+  recordEvidence(root, ID, automatic);
+  assert.equal(evidenceMatrix(root, ID)[0].code_changed, undefined);
 });
 
 test('evidence: approval revision keeps evidence only while the acceptance condition and code are unchanged', async () => {
@@ -79,26 +82,24 @@ test('evidence: approval revision keeps evidence only while the acceptance condi
   const reapprove = () => {
     approve(root, ID);
     addEvent(root, ID, { type: 'apply-started', at: at(), head: headCommit(root), approval_id: approvalCycle(root, ID).approval_id });
-    successfulRun(root, `run-${Math.random()}`);
   };
 
-  // 只改了提案：证据沿用，旧批准下记录的人工证据仍可确认，任务完成记录也沿用
+  // 只改了提案：证据沿用，任务完成记录也沿用
   append(root, `.tenon/changes/${ID}/proposal.md`, 'Revised.\n');
   reapprove();
-  assert.deepEqual(evidenceMatrix(root, ID).map((r) => r.status), ['valid', 'unconfirmed']);
-  confirmEvidence(root, ID, old.evidence_id);
+  assert.deepEqual(evidenceMatrix(root, ID).map((r) => r.status), ['valid', 'valid']);
   assert.equal(evidenceIssues(root, ID).length, 0);
   taskDone(root, ID, 'T1');
   append(root, `.tenon/changes/${ID}/proposal.md`, 'Revised again.\n');
   reapprove();
   assert.equal(deriveStatus(root, ID).status, 'ready_to_archive');
 
-  // 改了一条验收条件：只有那一条的证据作废，确认也被拒绝
+  // 改了一条验收条件：只有那一条的证据作废
   const tasks = `.tenon/changes/${ID}/tasks.yaml`;
   write(root, tasks, readFileSync(join(root, tasks), 'utf8').replace('Admin sees updated state', 'Admin sees updated state and audit log'));
   reapprove();
   assert.deepEqual(evidenceMatrix(root, ID).map((r) => r.status), ['valid', 'stale']);
-  assert.throws(() => confirmEvidence(root, ID, old.evidence_id), /没有该人工证据/);
+  assert.equal(evidenceMatrix(root, ID)[1].evidence_id, old.evidence_id);
   assert.equal(deriveStatus(root, ID).tasks.done, 0);
 
   // 改了检查命令：引用该检查的自动证据作废
@@ -123,7 +124,6 @@ test('evidence: rejects traversal, excluded files, symlink parents and oversized
   const root = ready();
   write(root, '.env-secret', 'sensitive');
   symlinkSync(join(root, 'backend'), join(root, 'linked'));
-  successfulRun(root);
   for (const path of ['../outside', '.env-secret', 'linked/result.txt']) {
     assert.throws(() => recordEvidence(root, ID, { ...automatic, artifacts: [path] }), /仓库内|exclude|符号链接/);
   }

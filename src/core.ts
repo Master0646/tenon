@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import {
-  openSync, closeSync, writeFileSync, appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
+  openSync, closeSync, writeFileSync, appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, renameSync, fsyncSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { parse } from 'yaml';
@@ -182,16 +182,25 @@ export interface EvidenceRecord {
   log_quote?: string; quote_checked?: boolean;
   /** 记录时验收条件的指纹；重新批准后指纹没变，这条证据继续有效 */
   condition_hash?: string;
+  /** v2 evidence protocol metadata. Older events omit these fields and remain readable. */
+  evidence_version?: 2;
+  content_hash?: string;
+  scope_version?: 1;
+  scope_paths?: string[];
+  scope_hash?: string;
+  scope_policy_hash?: string;
 }
 
 export type DevflowEvent =
   | { type: 'approved'; at: string; actor: string; hash: string; base_commit: string; spec_base: Record<string, string | null>; approval_id?: string; snapshot_hash?: string; base_commits?: Record<string, string>; decisions?: { question: string; answer: string }[] }
   | { type: 'apply-started'; at: string; head: string; approval_id?: string }
-  | { type: 'task-done'; at: string; task: string; approval_id?: string; worktree_hash?: string }
-  | { type: 'verified'; at: string; diff_hash: string; result: 'pass' | 'fail' | 'unknown'; checks: { name: string; exit: number | null; log_hash?: string }[]; run_id?: string; approval_id?: string }
+  | { type: 'task-done'; at: string; task: string; approval_id?: string; worktree_hash?: string; completion_version?: 2; task_contract_hash?: string; task_scope_hash?: string }
+  | { type: 'verified'; at: string; diff_hash: string; result: 'pass' | 'fail' | 'unknown'; checks: { name: string; exit: number | null; log_hash?: string; quiet?: boolean }[]; run_id?: string; approval_id?: string; inputs?: string[]; scope_version?: 1; scope_hash?: string; scope_policy_hash?: string; scope_reason?: string }
   | EvidenceRecord
   | { type: 'evidence-confirmed'; at: string; evidence_id: string; approval_id: string; worktree_hash: string; actor: string }
-  | { type: 'archived'; at: string; actor: string };
+  | { type: 'evidence-confirmed-batch'; at: string; approval_id: string; worktree_hash: string; actor: string; evidence_ids: string[]; evidence?: { evidence_id: string; worktree_hash: string; content_hash?: string }[] }
+  /** checks：归档前运行的 project.yaml 检查；evidence_ids：人归档时一并认可的验收证据 */
+  | { type: 'archived'; at: string; actor: string; checks?: { name: string; exit: number | null; log_hash: string }[]; evidence_ids?: string[] };
 
 const isStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
@@ -212,6 +221,9 @@ function eventError(ev: any): string | null {
       return [ev.evidence_id, ev.approval_id, ev.worktree_hash, ev.task, ev.acceptance].every(isStr) && ['automated', 'manual'].includes(ev.kind) && isStr(ev.summary) && Array.isArray(ev.artifacts) && ev.artifacts.every((a: any) => a && isStr(a.path) && isStr(a.hash)) ? null : 'evidence-recorded 字段不完整';
     case 'evidence-confirmed':
       return [ev.evidence_id, ev.approval_id, ev.worktree_hash, ev.actor].every(isStr) ? null : 'evidence-confirmed 字段不完整';
+    case 'evidence-confirmed-batch':
+      return [ev.approval_id, ev.worktree_hash, ev.actor].every(isStr) && Array.isArray(ev.evidence_ids) && ev.evidence_ids.length > 0 &&
+        ev.evidence_ids.every(isStr) && new Set(ev.evidence_ids).size === ev.evidence_ids.length ? null : 'evidence-confirmed-batch 字段不完整';
     case 'archived':
       return isStr(ev.actor) ? null : 'archived 事件缺少 actor';
     default:
@@ -249,6 +261,31 @@ export function appendEvent(root: string, id: string, ev: DevflowEvent): void {
   const err = eventError(ev);
   if (err) throw new DevflowError(`内部错误：${err}`);
   appendFileSync(eventsFile(root, id), JSON.stringify(ev) + '\n');
+}
+
+/** 原子追加事件。读者只会看到原文件或包含完整事件的新文件。 */
+export function appendEventsAtomic(root: string, id: string, events: DevflowEvent[]): void {
+  if (!events.length) return;
+  for (const ev of events) {
+    const err = eventError(ev);
+    if (err) throw new DevflowError(`内部错误：${err}`);
+  }
+  const target = eventsFile(root, id);
+  const before = existsSync(target) ? readFileSync(target) : Buffer.alloc(0);
+  const payload = Buffer.concat([before, Buffer.from(events.map((ev) => JSON.stringify(ev) + '\n').join(''))]);
+  const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
+  let fd: number | undefined;
+  try {
+    fd = openSync(temporary, 'wx');
+    writeFileSync(fd, payload);
+    fsyncSync(fd);
+    closeSync(fd); fd = undefined;
+    renameSync(temporary, target);
+  } catch (e) {
+    if (fd !== undefined) closeSync(fd);
+    rmSync(temporary, { force: true });
+    throw e;
+  }
 }
 
 // ---------- git 状态 ----------
@@ -341,16 +378,25 @@ export function changeSchema(root: string, id: string): number {
 }
 
 /**
- * 已标记完成的任务。v2 认当前代码哈希下的记录，重新批准后沿用（验收证据是否仍有效由调用方另查）；
- * v1 只认本轮批准内的记录。
+ * 已标记完成的任务。v2：本轮批准内标记的都算（之后改代码不作废）；更早批准下的记录在代码没变时沿用
+ * （验收证据是否仍有效由调用方另查）。v1 只认本轮批准内的记录。
  */
 export function doneTasks(root: string, id: string, hash?: string): Set<string> {
+  const cycle = approvalCycle(root, id);
   if (changeSchema(root, id) === 2) {
     const current = hash ?? worktreeHash(root);
-    return new Set(readEvents(root, id).flatMap((e) => (e.type === 'task-done' && e.worktree_hash === current ? [e.task] : [])));
+    return new Set(readEvents(root, id).flatMap((e) => (e.type === 'task-done' && (e.approval_id === cycle.approval_id || e.worktree_hash === current) ? [e.task] : [])));
   }
-  const cycle = approvalCycle(root, id);
   return new Set(cycle.events.flatMap((e) => (e.type === 'task-done' && (!e.approval_id || e.approval_id === cycle.approval_id) ? [e.task] : [])));
+}
+
+/** v2 task-done records that mean implementation/self-check completion. */
+export function implementedTasks(root: string, id: string, hash?: string): Set<string> {
+  if (changeSchema(root, id) !== 2) return doneTasks(root, id, hash);
+  const cycle = approvalCycle(root, id);
+  const current = hash ?? worktreeHash(root);
+  return new Set(readEvents(root, id).flatMap((e) =>
+    e.type === 'task-done' && (e.approval_id === cycle.approval_id || e.worktree_hash === current) && (e.completion_version === 2 || e.completion_version === undefined) ? [e.task] : []));
 }
 
 export function approvalCycle(root: string, id: string) {

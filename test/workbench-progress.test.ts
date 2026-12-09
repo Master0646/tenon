@@ -1,11 +1,10 @@
 // 审查台：工作节点、已归档列表与只读页、状态接口与提示后刷新
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { confirmEvidence, recordEvidence } from '../src/evidence.ts';
-import { applyStart, taskDone, verify } from '../src/exec.ts';
+import { recordEvidence } from '../src/evidence.ts';
+import { applyStart, taskDone } from '../src/exec.ts';
 import { buildDraft } from '../src/render.ts';
 import { reviewServer } from '../src/review.ts';
 import { approve, deriveStatus, workNode, type ChangeStatus } from '../src/status.ts';
@@ -18,7 +17,6 @@ function repo(): string {
   const dir = makeRepo();
   writeChange(dir, ID);
   const base = `.tenon/changes/${ID}`;
-  // 验证命令看 fail.flag：有这个文件就失败，用来造出待修复
   write(dir, '.tenon/project.yaml', 'schema_version: 1\nverify:\n  - name: unit\n    run: test ! -f fail.flag\nexclude: []\nenforce: warn\n');
   write(dir, `${base}/change.yaml`, 'schema_version: 2\nmin_cli_version: 0.2.0\ntitle: 节点\naffected_paths: [backend/**]\nsummary: [要点]\ndecisions: []\n');
   write(dir, `${base}/tasks.yaml`, 'schema_version: 2\ntasks:\n  - id: T1\n    title: 甲\n    acceptance:\n      - id: AC1\n        text: 看过甲\n        method: manual\n  - id: T2\n    title: 乙\n    acceptance:\n      - id: AC2\n        text: 看过乙\n        method: manual\n');
@@ -30,7 +28,7 @@ const node = (dir: string, st?: ChangeStatus) => workNode(dir, ID, st ?? deriveS
 const manual = (dir: string, task: string, acceptance: string) =>
   recordEvidence(dir, ID, { task, acceptance, kind: 'manual', summary: '看过', procedure: '打开页面', expected: '正常', observed: '正常' }).evidence_id;
 
-test('AC1 九个工作节点：写方案中、待你批准、待开工、实现中、补证据中、待你确认、修复中、待重新验证、归档准备中、待你归档', () => {
+test('AC1 工作节点：写方案中、待你批准、待开工、实现中、补证据中、修复中、归档准备中、待你验收归档', () => {
   const dir = repo();
   const base = `.tenon/changes/${ID}`;
   write(dir, `${base}/tasks.yaml`, 'schema_version: 2\ntasks: oops\n');
@@ -43,29 +41,24 @@ test('AC1 九个工作节点：写方案中、待你批准、待开工、实现�
   assert.deepEqual(node(dir), { label: '待开工', human: false });
   applyStart(dir, ID);
   assert.deepEqual(node(dir), { label: '实现中（任务 0/2）', human: false });
+  assert.deepEqual(node(dir, { ...deriveStatus(dir, ID), status: 'needs_fix' }), { label: '修复中', human: false });
 
-  write(dir, 'fail.flag', 'x');
-  assert.equal(verify(dir, ID).result, 'fail');
-  assert.deepEqual(node(dir), { label: '修复中', human: false });
-  rmSync(join(dir, 'fail.flag'));
-  assert.deepEqual(node(dir), { label: '实现中（任务 0/2）', human: false }); // 验证后代码有改动、任务没做完
-
-  assert.equal(verify(dir, ID).result, 'pass');
-  assert.deepEqual(node(dir), { label: '补证据中', human: false });
-  const ids = [manual(dir, 'T1', 'AC1'), manual(dir, 'T2', 'AC2')];
-  assert.deepEqual(node(dir), { label: '待你确认 2 条', human: true });
-  for (const e of ids) confirmEvidence(dir, ID, e);
+  manual(dir, 'T1', 'AC1');
   taskDone(dir, ID, 'T1');
+  assert.deepEqual(node(dir), { label: '实现中（任务 1/2）', human: false });
+  // 任务都实现了但还缺证据
+  assert.deepEqual(node(dir, { id: ID, status: 'applying', reason: '', tasks: { done: 1, total: 2, implemented: 2 }, stage: 'tasks-left' }), { label: '补证据中', human: false });
+  manual(dir, 'T2', 'AC2');
   taskDone(dir, ID, 'T2');
   assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
-  assert.deepEqual(node(dir), { label: '待你归档', human: true });
+  assert.deepEqual(node(dir), { label: '待你验收归档', human: true });
 
-  // 任务都做完后又改了代码
-  const st = deriveStatus(dir, ID);
-  assert.deepEqual(node(dir, { ...st, status: 'applying', stage: 'code-changed' }), { label: '待重新验证', human: false });
+  // 任务都做完后又改了代码：仍然轮到人验收，不退回 Agent
+  write(dir, 'backend/src/Auth.java', 'class Auth { int later; }\n');
+  assert.deepEqual(node(dir), { label: '待你验收归档', human: true });
   // 知识页检查有错误：归档会被拦，先由 Agent 更新知识页
   write(dir, '.tenon/knowledge/pages/bad.md', '没有 frontmatter\n');
-  assert.deepEqual(node(dir, st), { label: '归档准备中', human: false });
+  assert.deepEqual(node(dir), { label: '归档准备中', human: false });
 });
 
 async function start(dir: string) {
@@ -104,10 +97,20 @@ test('AC2 首页显示工作节点、没有状态列；已归档按时间倒序�
     assert.match(home, /<th>工作节点<\/th>/);
     assert.doesNotMatch(home, /<th>状态<\/th>|<th>轮到你<\/th>/);
     assert.match(home, /class="node" data-human>待你批准/);
-    assert.match(home, /已归档（2）[\s\S]*2026-03-04-newer[\s\S]*2026-01-02-older/);
+    assert.match(home, /aria-controls="active" aria-selected="true">进行中 <small>1<\/small>/);
+    assert.match(home, /aria-controls="archived" aria-selected="false" tabindex="-1">已归档 <small>2<\/small>/);
+    assert.match(home, /<section role="tabpanel" id="archived"[^>]* hidden>[\s\S]*2026-03-04-newer[\s\S]*2026-01-02-older/);
     assert.match(home, new RegExp(`href="/${TOKEN}/a/2026-03-04-newer"`));
 
     const page = await text('/a/2026-03-04-newer');
+    const detail = await text(`/c/${ID}`);
+    const error = await text('/c/missing-change');
+    for (const html of [home, detail, page, error]) {
+      const brand = /<a class="df-brand"[^>]*>[\s\S]*?<\/a>/.exec(html)?.[0] ?? '';
+      assert.ok(brand.includes(`href="/${TOKEN}/"`));
+      assert.match(brand, /<svg[^>]*>[\s\S]*<\/svg><b>Tenon<\/b>/);
+      assert.doesNotMatch(html, /<span>审查台<\/span>/);
+    }
     assert.match(page, /旧变更 2026-03-04-newer/);
     assert.match(page, /用哪种？ → \*\*乙\*\*|用哪种？ → <strong>乙<\/strong>/);
     assert.match(page, /旧提案/);
@@ -130,6 +133,9 @@ test('AC3 不再定时整页刷新；state 的 v 在追加事件、改被审文�
   const { server, origin, text, state } = await start(dir);
   try {
     const home = await text('/');
+    assert.match(home, /1 个进行中的变更，其中 1 个需要你处理/);
+    assert.match(home, /没有已归档的变更。/);
+    assert.match(home, new RegExp(`class="review-link" href="/${TOKEN}/c/${ID}"`));
     const page = await text(`/c/${ID}`);
     for (const html of [home, page]) {
       assert.doesNotMatch(html, /http-equiv="refresh"/);
@@ -159,6 +165,9 @@ test('AC3 不再定时整页刷新；state 的 v 在追加事件、改被审文�
     approve(dir, ID, buildDraft(dir, ID).hash);
     assert.notEqual((await state(`/c/${ID}/state`)).v, c2.v);
     assert.notEqual((await state('/state')).v, h0.v);
+    const afterApproval = await text('/');
+    assert.match(afterApproval, /1 个进行中的变更，其中 0 个需要你处理/);
+    assert.doesNotMatch(afterApproval, /class="review-link"/);
 
     assert.equal((await fetch(`${origin}/wrong/state`)).status, 404);
     assert.equal((await fetch(`${origin}/wrong/c/${ID}/state`)).status, 404);

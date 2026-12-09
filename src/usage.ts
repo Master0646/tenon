@@ -7,7 +7,7 @@ import { parse } from 'yaml';
 import { deriveStatus } from './status.ts';
 
 const DAY = 86_400_000;
-const COMMANDS = new Set(['init', 'update', 'new', 'validate', 'status', 'render', 'approve', 'apply', 'task', 'verify', 'archive', 'check', 'doctor', 'wiki', 'evidence', 'resume']);
+const COMMANDS = new Set(['init', 'update', 'new', 'validate', 'status', 'render', 'approve', 'apply', 'task', 'archive', 'check', 'doctor', 'wiki', 'evidence', 'resume']);
 const CATEGORIES = ['blocked', 'confusing', 'false-positive', 'missed-defect', 'other'] as const;
 type Category = typeof CATEGORIES[number];
 export interface UsageStart {
@@ -181,7 +181,6 @@ export function usageReport(root: string, options: ReportOptions = {}) {
     outcomes: { success: rows.filter(r => r.outcome === 'success').length, failure: rows.filter(r => r.outcome === 'failure').length, interrupted_unknown: rows.filter(r => !r.outcome).length },
     command_counts: tally(rows.map(r => r.command)), reasons, feedback: { count: fb.length, denominator: fb.length, categories: tally(fb.map(f => f.category)) },
     duration_ms: { count: durations.length, denominator: ended.length, missing: ended.length - durations.length, median: quantile(durations, .5), p95: quantile(durations, .95) },
-    repeated_verify: changes.reduce((n,id) => n + Math.max(0, rows.filter(r => r.change_id === id && r.command === 'verify').length - 1), 0),
     wall_clock_cycles: cycles, missing: { corrupt_records: all.corrupt, reason_code: rows.filter(r => !r.reason_code).length, unfinished: rows.length - ended.length },
     task_completeness: { basis: 'current-state-snapshot', done: taskDone, total: taskTotal, rate: taskTotal && !missingTaskChanges ? taskDone / taskTotal : 'unknown', missing_changes: missingTaskChanges }, missed_defect_rate: 'unknown', tokens: 'unknown', cost: 'unknown', human_time: 'unknown',
   };

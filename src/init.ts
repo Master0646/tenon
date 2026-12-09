@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { dfOf, CHANGE_ID, DevflowError, changeDir, codeRoots, git, requireInit } from './core.ts';
 
 const PROJECT_YAML = `schema_version: 1
-# 只有这里声明的命令会被 tenon verify 执行。本文件由人维护，计入每次批准的哈希。
+# verify：归档时运行的检查命令，全部通过才能归档。本文件由人维护，计入每次批准的哈希。
 verify: []
 #  - name: backend-test
 #    run: mvn -q test

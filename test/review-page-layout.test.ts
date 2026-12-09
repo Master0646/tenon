@@ -55,21 +55,37 @@ test('AC1 首屏是进展与待办：5 段进度条、工作节点、要你做�
   // 离线页用同一份草稿：首屏结构一样
   assert.match(renderHtml(dir, ID).html, /进展与待办[\s\S]*方案要点与影响范围/);
 
-  for (const [label, stage] of [['写方案中', '方案'], ['补证据中', '验证与证据'], ['待你确认 2 条', '验证与证据'], ['归档准备中', '归档'], ['待你归档', '归档']]) {
+  for (const [label, stage] of [['写方案中', '方案'], ['补证据中', '验证与证据'], ['修复中', '验证与证据'], ['归档准备中', '归档'], ['待你验收归档', '归档']]) {
     assert.match(progressRow(label), new RegExp(`\\*\\*${stage}\\*\\*`), label);
   }
 });
 
-test('AC2 审查台操作栏固定在顶部、有左侧目录且脚本哈希已登记、没有行内事件处理器、渲染器大纲隐藏；离线页没有目录', async () => {
+test('AC2 审查台顶部标题、左侧目录、中间文档与右侧批准信息分栏；脚本哈希已登记且离线页没有目录', async () => {
   const dir = repo();
   const html = await page(dir);
   assert.match(html, /\.df-bar\{position:fixed;left:0;right:0;top:0;/);
   assert.doesNotMatch(html, /\.df-bar\{[^}]*bottom:0/);
-  assert.match(html, /<nav class="df-toc" aria-label="目录"><\/nav>/);
+  assert.match(html, /<nav class="df-toc" aria-label="审查目录" data-expanded="false">/);
+  assert.match(html, /aria-expanded="false" aria-controls="df-toc-links" aria-label="展开审查目录"/);
   assert.match(html, /\.am-toc\{display:none!important\}/);
-  assert.match(html, /@media \(max-width:1023px\)\{\.df-toc\{display:none\}\}/); // 窄屏隐藏目录（拍板结果）
+  assert.match(html, /\.df-approval-panel\{position:fixed/);
+  assert.match(html, /th:first-child,td:first-child\{padding-left:0\}/);
+  assert.match(html, /@media\(min-width:1280px\)\{\.am-doc-layout\{margin-left:72px;margin-right:248px\}/);
+  assert.match(html, /body:has\(\.df-toc\[data-expanded=true\]\) \.am-doc-layout\{margin-left:260px\}/);
+  assert.match(html, /@media\(max-width:1279px\)\{\.df-toc\{display:none\}/);
   const toc = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).find((s) => s.includes('.df-toc'));
   assert.ok(toc, '没有目录脚本');
+  assert.match(toc, /toggle.addEventListener\('click', \(\) => expandToc/);
+  assert.match(toc, /toggle.setAttribute\('aria-expanded', String\(expanded\)\)/);
+  assert.match(toc, /approvalPanel\.setAttribute\('aria-label', '批准信息'\)/);
+  assert.match(toc, /approvalPanel\.append\(approvalHeading, bar\.querySelector\('\.df-meta'\), bar\.querySelector\('\.df-actions'\), bar\.querySelector\('\.df-msg'\), bar\.querySelector\('\.df-wait'\), bar\.querySelector\('\.df-approval-history'\)\)/);
+  assert.doesNotMatch(toc, /\.am-panel-head'\)\.append\(document\.querySelector\('\.df-wait'\)\)/);
+  assert.match(toc, /popover\.showPopover\(\)/);
+  assert.match(html, /\.df-toc\[data-expanded=false\] a:hover::before,\.df-toc\[data-expanded=false\] a:focus-visible::before\{width:34px/);
+  assert.match(html, /\.df-toc\{position:fixed[^}]*width:48px/);
+  assert.match(html, /@media\(prefers-reduced-motion:reduce\)\{\.df-toc\[data-expanded=false\] a::before\{transition:none\}\}/);
+  assert.match(html, /\.df-toc-popover\{position:fixed/);
+  assert.match(toc, /e.key === 'Escape'/);
   assert.match(toc, /df-closed[\s\S]*\.am-panel-head'\)\.click\(\)[\s\S]*scrollIntoView/); // 折叠的面板先展开再跳
   const csp = /Content-Security-Policy" content="([^"]*)"/.exec(html)![1];
   assert.ok(csp.includes(`'sha256-${createHash('sha256').update(toc).digest('base64')}'`));

@@ -80,11 +80,17 @@ export function validateProject(root: string): Issue[] {
     p.verify.forEach((v: any, i: number) => {
       if (!isObj(v) || !isStr(v.name) || !isStr(v.run)) err(`verify[${i}] 必须有 name 和 run`);
       else if (v.cwd !== undefined && !isStr(v.cwd)) err(`verify[${i}].cwd 必须是字符串`);
+      else if (v.inputs !== undefined && !isStrList(v.inputs)) err(`verify[${i}].inputs 必须是字符串数组`);
       else if (names.has(v.name)) err(`verify[${i}].name 重复：${v.name}`);
       else names.add(v.name);
     });
   }
   if (p.exclude !== undefined && !isStrList(p.exclude)) err('exclude 必须是字符串数组');
+  if (p.evidence !== undefined && (!isObj(p.evidence) || !isStrList(p.evidence.shared_paths))) err('evidence.shared_paths 必须是字符串数组');
+  if (isObj(p.evidence) && p.evidence.shared_paths !== undefined) for (const path of p.evidence.shared_paths) {
+    const inner = rootOf(root, path)?.rest ?? path;
+    if (!inner || inner.startsWith('/') || inner.split('/').includes('..') || inner === dfOf(root) || inner.startsWith(`${dfOf(root)}/`)) err(`evidence.shared_paths 路径无效：${path}`);
+  }
   if (p.code_roots !== undefined) {
     if (!isStrList(p.code_roots) || !p.code_roots.length) err('code_roots 必须是非空字符串数组：代码所在的 Git 仓库，路径相对本仓库根，例如 [../backend, ../frontend]');
     else for (const rel of p.code_roots) {
@@ -130,7 +136,8 @@ function decisionErrors(list: unknown): string[] {
   return out;
 }
 export interface Acceptance { id: string; text: string; method: 'automated' | 'manual'; check?: string }
-export interface TaskDef { id: string; title: string; depends_on?: string[]; acceptance?: (string | Acceptance)[] }
+export interface EvidenceScope { paths: string[]; reason: string }
+export interface TaskDef { id: string; title: string; depends_on?: string[]; acceptance?: (string | Acceptance)[]; feature?: { id: string; title: string }; evidence_scope?: EvidenceScope }
 
 /** change.yaml 合法时返回内容，否则返回 null */
 export function loadChangeMeta(root: string, id: string): ChangeMeta | null {
@@ -214,6 +221,15 @@ export function validateChange(root: string, id: string, complete: boolean): Iss
       ids.add(x.id);
       if (!isStr(x.title)) err('tasks.yaml', `${x.id}.title 必须是非空字符串`, ht);
       if (x.depends_on !== undefined && !isStrList(x.depends_on)) err('tasks.yaml', `${x.id}.depends_on 必须是任务 ID 数组`, ht);
+      if (x.feature !== undefined && (!isObj(x.feature) || !isStr(x.feature.id) || !isStr(x.feature.title))) err('tasks.yaml', `${x.id}.feature 需要 id/title`, ht);
+      if (x.evidence_scope !== undefined) {
+        if (!isObj(x.evidence_scope) || !isStrList(x.evidence_scope.paths) || !x.evidence_scope.paths.length || !isStr(x.evidence_scope.reason)) {
+          err('tasks.yaml', `${x.id}.evidence_scope 需要非空 paths 和 reason`, ht);
+        } else for (const p of x.evidence_scope.paths) {
+          const inner = rootOf(root, p)?.rest ?? p;
+          if (!inner || inner.startsWith('/') || inner.split('/').includes('..') || inner === dfOf(root) || inner.startsWith(`${dfOf(root)}/`)) err('tasks.yaml', `${x.id}.evidence_scope.paths 路径无效：${p}`);
+        }
+      }
       if (t.schema_version === 1 && x.acceptance !== undefined && !isStrList(x.acceptance)) err('tasks.yaml', `${x.id}.acceptance 必须是字符串数组`, ht);
       if (t.schema_version === 2) {
         if (!Array.isArray(x.acceptance) || !x.acceptance.length) err('tasks.yaml', `${x.id}.acceptance 不能为空`);
@@ -231,6 +247,12 @@ export function validateChange(root: string, id: string, complete: boolean): Iss
     for (const [tid, ds] of deps) for (const d of ds) if (!deps.has(d)) err('tasks.yaml', `${tid}.depends_on 引用了不存在的任务：${d}`, ht);
     const cycle = findCycle(deps);
     if (cycle) err('tasks.yaml', `任务依赖成环：${cycle.join(' -> ')}`);
+    const featureTitles = new Map<string, string>();
+    for (const x of t.tasks) if (isObj(x) && isObj(x.feature) && isStr(x.feature.id) && isStr(x.feature.title)) {
+      const old = featureTitles.get(x.feature.id);
+      if (old && old !== x.feature.title) err('tasks.yaml', `feature ${x.feature.id} 的 title 不一致`);
+      featureTitles.set(x.feature.id, x.feature.title);
+    }
   }
 
   // proposal.md
