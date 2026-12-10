@@ -47,7 +47,7 @@ export function runChecks(root: string, id: string): { checks: CheckRun[]; probl
   if (!commands.length) return { checks: [] };
   const logDir = join(root, dfOf(root), 'runtime', 'checks', id, new Date().toISOString().replace(/[:.]/g, '-'));
   mkdirSync(logDir, { recursive: true });
-  const before = worktreeHash(root);
+  const before = worktreeHash(root, id);
   const checks = commands.map((c): CheckRun => {
     const started = Date.now();
     const r = spawnSync('sh', ['-c', c.run], { cwd: join(root, c.cwd ?? '.'), encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
@@ -58,7 +58,7 @@ export function runChecks(root: string, id: string): { checks: CheckRun[]; probl
     const note = timedOut ? '超时' : r.error ? r.error.message : r.status === 127 || r.status === 126 ? '命令无法运行' : undefined;
     return { name: c.name, exit: timedOut || r.error ? null : r.status, log_hash: sha256(readFileSync(log)), ms: Date.now() - started, log, note };
   });
-  if (worktreeHash(root) !== before) return { checks, problem: '检查期间代码发生变化（构建产物是否没有被 .gitignore 忽略？）' };
+  if (worktreeHash(root, id) !== before) return { checks, problem: '检查期间代码发生变化（构建产物是否没有被 .gitignore 忽略？）' };
   const bad = checks.find((c) => c.note || c.exit !== 0);
   if (bad) return { checks, problem: `检查 ${bad.name} ${bad.note ?? `退出码 ${bad.exit}`}，日志：${bad.log}` };
   // 自动证据写了日志原文时，原文必须出现在这次检查的输出里
@@ -125,7 +125,7 @@ export function stageArchive(root: string, id: string, by: 'human' | 'agent' = '
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const tx: Tx = {
-    id, actor, guard: { worktree_hash: worktreeHash(root), approval_hash: hashFiles(root, reviewedFiles(root, id)) },
+    id, actor, guard: { worktree_hash: worktreeHash(root, id), approval_hash: hashFiles(root, reviewedFiles(root, id)) },
     checks: run.checks.map(({ name, exit, log_hash }) => ({ name, exit, log_hash })),
     evidence_ids: evidenceMatrix(root, id).flatMap((r) => (r.evidence_id ? [r.evidence_id] : [])),
     writes: [], move: { from: `${dfOf(root)}/changes/${id}`, to: target } };
@@ -147,7 +147,7 @@ export function archiveSummary(root: string, tx: Tx): string[] {
     tx.checks?.length ? `检查：${tx.checks.map((c) => `✓ ${c.name}`).join('  ')}` : '检查：project.yaml 没有声明检查命令，已跳过',
     `独立复核：${audit ? `通过（${audit.reviewer}）${audit.summary}` : '无'}`,
     '验收证据（归档即认可以下全部内容）：',
-    ...evidenceMatrix(root, tx.id).map((e) => `  ${e.task}/${e.acceptance} ${e.text}\n    ${e.basis ?? ''}${e.code_changed ? '\n    ! 记录后代码有改动，请复核' : ''}`),
+    ...evidenceMatrix(root, tx.id).map((e) => `  ${e.task}/${e.acceptance} ${e.text}\n    ${e.basis ?? ''}${e.code_changed ? `\n    ! ${e.reason}` : ''}`),
     '将写入：',
     ...tx.writes.map((w) => `  ${w.to}`),
     `将移动：${tx.move.from} → ${tx.move.to}`,
@@ -162,7 +162,7 @@ export function discardArchive(root: string, id: string): void {
 export function commitArchive(root: string, id: string): { target: string; specs: string[] } {
   const tx: Tx = JSON.parse(readFileSync(txFile(root, id), 'utf8'));
   if (existsSync(join(root, tx.move.from)) && tx.guard) {
-    if (worktreeHash(root) !== tx.guard.worktree_hash || hashFiles(root, reviewedFiles(root, id)) !== tx.guard.approval_hash || evidenceIssues(root, id).length) {
+    if (worktreeHash(root, id) !== tx.guard.worktree_hash || hashFiles(root, reviewedFiles(root, id)) !== tx.guard.approval_hash || evidenceIssues(root, id).length) {
       throw new DevflowError('归档确认或恢复期间代码、批准内容或证据变化，已停止', '恢复对应代码与证据后重跑；已部分写入的事务不能直接删除');
     }
   }

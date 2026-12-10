@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { evidenceIssues, evidenceMatrix } from './evidence.ts';
 import {
   dfOf, DevflowError, appendEvent, parseEvents, changedPaths, currentSpecHash, git, hashFiles, headCommit, readEvents,
-  requireChange, requireInit, reviewedFiles, specCaps, worktreeHash, changeSchema, approvalCycle, doneTasks, implementedTasks, sha256, codeRoots, splitPaths, staleLimit, currentAudit, type DevflowEvent,
+  requireChange, requireInit, reviewedFiles, specCaps, worktreeHash, changeSchema, approvalCycle, doneTasks, implementedTasks, sha256, codeRoots, splitPaths, staleLimit, currentAudit, changedSince, fileList, type DevflowEvent,
 } from './core.ts';
 import { loadChangeMeta, loadTasks, validateChange } from './validate.ts';
 
@@ -66,17 +66,9 @@ export function deriveStatus(root: string, id: string): ChangeStatus {
   // 开工只认最近一次批准之后的记录：重新批准意味着方案变了
   const after = cycle.events.filter((e) => ('approval_id' in e && e.approval_id === cycle.approval_id) || (!v2 && (!('approval_id' in e) || !e.approval_id)));
   if (!lastOf(after, 'apply-started')) {
-    // 逐个仓库比对：本仓库用 base_commit，代码仓库用批准时记下的 base_commits（旧批准没有记，跳过）
-    const moved: string[] = [];
-    for (const [rel, globs] of splitPaths(root, loadChangeMeta(root, id)?.affected_paths ?? [])) {
-      const base = rel === '.' ? ok.base_commit : ok.base_commits?.[rel];
-      if (!base) continue;
-      try {
-        moved.push(...changedPaths(resolve(root, rel), base, globs).map((f) => (rel === '.' ? f : `${rel}/${f}`)));
-      } catch {
-        return r('rebase_required', `批准时的基线提交 ${base.slice(0, 7)} 已不在${rel === '.' ? '当前' : ` ${rel} 的`}历史中`);
-      }
-    }
+    const { moved: groups, problem } = movedSinceApproval(root, id, ok);
+    if (problem) return r('rebase_required', problem);
+    const moved = groups.flatMap((m) => m.files.map((f) => (m.rel === '.' ? f : `${m.rel}/${f}`)));
     return moved.length
       ? r('rebase_required', `批准后有提交改动了影响路径：${moved.slice(0, 5).join(', ')}${moved.length > 5 ? ' …' : ''}`)
       : r('approved', '已批准，可以开工');
@@ -90,10 +82,36 @@ export function deriveStatus(root: string, id: string): ChangeStatus {
     if (blockers.length) return { ...r('applying', `还有 ${blockers.length} 条验收证据缺失或无效`), stage: 'tasks-left' };
   }
   // 独立复核通过才能归档；项目检查在归档时运行
-  const audit = currentAudit(root, id);
-  if (!audit) return { ...r('applying', `${v2 ? '任务与验收证据齐全' : '任务已完成'}，等待独立复核`), stage: 'audit' };
+  const hash = worktreeHash(root, id);
+  const audit = currentAudit(root, id, hash);
+  if (!audit) {
+    // 复核过、之后又改了代码：点名改了哪些文件，方便判断是不是误删了临时文件
+    const old = cycle.events.findLast((e) => e.type === 'audited');
+    const files = old ? changedSince(root, old.worktree_hash, hash) : null;
+    const why = !old ? '' : files?.length ? `；复核后改过 ${fileList(files)}，需要重新复核` : '；复核后代码有改动，需要重新复核';
+    return { ...r('applying', `${v2 ? '任务与验收证据齐全' : '任务已完成'}，等待独立复核${why}`), stage: 'audit' };
+  }
   if (audit.verdict === 'fail') return { ...r('needs_fix', `独立复核未通过：${audit.summary}`), stage: 'audit' };
   return r('ready_to_archive', `独立复核已通过（${audit.reviewer}），可以归档`);
+}
+
+/**
+ * 批准后、开工前有提交改动了影响路径：按仓库给出基线和被改的文件（仓库内路径）。
+ * 本仓库用 base_commit，代码仓库用批准时记下的 base_commits（旧批准没有记，跳过）。基线已不在历史中时给 problem。
+ */
+export function movedSinceApproval(root: string, id: string, ok: Of<'approved'>): { moved: { rel: string; base: string; files: string[] }[]; problem?: string } {
+  const moved: { rel: string; base: string; files: string[] }[] = [];
+  for (const [rel, globs] of splitPaths(root, loadChangeMeta(root, id)?.affected_paths ?? [])) {
+    const base = rel === '.' ? ok.base_commit : ok.base_commits?.[rel];
+    if (!base) continue;
+    try {
+      const files = changedPaths(resolve(root, rel), base, globs);
+      if (files.length) moved.push({ rel, base, files });
+    } catch {
+      return { moved, problem: `批准时的基线提交 ${base.slice(0, 7)} 已不在${rel === '.' ? '当前' : ` ${rel} 的`}历史中` };
+    }
+  }
+  return { moved };
 }
 
 /** 已批准或已开工的变更距最后一条事件的小时数；没超过 stale_hours（默认 24）或不适用时为 null */

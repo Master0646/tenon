@@ -5,9 +5,9 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
 import {
   dfOf, DevflowError, appendEvent, approvalCycle, hashFiles, requireChange, requireInit,
-  readEvents, reviewedFiles, rootOf, sha256, worktreeHash, type DevflowEvent,
+  readEvents, reviewedFiles, rootOf, sha256, worktreeHash, changedSince, fileList, type DevflowEvent,
 } from './core.ts';
-import { loadTasks } from './validate.ts';
+import { loadChangeMeta, loadTasks } from './validate.ts';
 import { isExcluded, loadExcludes } from './wiki.ts';
 
 type Recorded = Extract<DevflowEvent, { type: 'evidence-recorded' }>;
@@ -16,8 +16,10 @@ export interface EvidenceRow {
   task: string; acceptance: string; text: string; method: string;
   status: 'valid' | 'missing' | 'stale' | 'invalid';
   evidence_id?: string; worktree_hash?: string; reason?: string;
-  /** 记录证据之后代码又有改动：证据仍算数，归档时由人复核 */
+  /** 记录证据之后影响路径内的代码又有改动：证据仍算数，归档时由人复核 */
   code_changed?: boolean;
+  /** 记录后改动过的影响路径内文件；列不出来（旧记录、code_roots）时没有 */
+  changed_files?: string[];
   /** 自动证据写了日志原文时，归档运行检查时核对；其他情况为 — */
   log_check: '归档时核对' | '—';
   /** 给人看的依据：自动项是测试文件与日志原文，人工项是实际观察 */
@@ -105,7 +107,7 @@ export function recordEvidence(root: string, id: string, input: unknown): Record
   if (!found) throw new DevflowError(`任务验收条件不存在：${task}/${acceptance}`);
   const kind = value.kind;
   if ((kind !== 'automated' && kind !== 'manual') || kind !== found.condition.method) throw new DevflowError('证据方式与批准的验收条件不一致');
-  const currentHash = worktreeHash(root);
+  const currentHash = worktreeHash(root, id);
   const event: Recorded = {
     type: 'evidence-recorded', at: new Date().toISOString(), evidence_id: randomUUID(), approval_id: cycle.approval_id,
     worktree_hash: currentHash, task, acceptance, kind,
@@ -174,7 +176,7 @@ export function recordEvidence(root: string, id: string, input: unknown): Record
       copyFileSync(file, join(root, path));
       event.artifacts.push({ path, hash: sha256(readFileSync(join(root, path))) });
     });
-    if (currentHash !== worktreeHash(root)) throw new DevflowError('记录证据期间代码变化，请重新记录');
+    if (currentHash !== worktreeHash(root, id)) throw new DevflowError('记录证据期间代码变化，请重新记录');
     appendEvent(root, id, event);
   } catch (e) {
     if (created) rmSync(dir, { recursive: true, force: true });
@@ -194,7 +196,8 @@ function artifactProblem(root: string, event: Recorded): string | undefined {
 export function evidenceMatrix(root: string, id: string): EvidenceRow[] {
   const cycle = approvalCycle(root, id);
   const all = readEvents(root, id);
-  const hash = worktreeHash(root);
+  const hash = worktreeHash(root, id);
+  const globs = loadChangeMeta(root, id)?.affected_paths ?? [];
   return conditions(root, id).map(({ task, condition }) => {
     const row: EvidenceRow = { task, acceptance: condition.id, text: condition.text, method: condition.method, status: 'missing', reason: '缺少本轮验收证据', log_check: '—' };
     const event = all.findLast((e) => e.type === 'evidence-recorded' && e.task === task && e.acceptance === condition.id);
@@ -207,12 +210,17 @@ export function evidenceMatrix(root: string, id: string): EvidenceRow[] {
       : `人工：${event.observed ?? ''}`;
     // 旧批准下的证据：验收条件（含检查命令）没变就沿用。代码改动不让证据失效，只标出来给人在归档时复核
     if (event.approval_id !== cycle.approval_id && event.condition_hash !== conditionHash(root, condition)) return { ...row, status: 'stale', reason: '验收条件已变化，需要重新记录' };
-    if (event.worktree_hash !== hash) row.code_changed = true;
+    if (event.worktree_hash !== hash) {
+      // 只改了影响路径以外的文件（如文档）不标；列不出文件时按有改动标
+      const files = changedSince(root, event.worktree_hash, hash, globs);
+      if (files === null || files.length) row.code_changed = true;
+      if (files?.length) row.changed_files = files;
+    }
     const badArtifact = artifactProblem(root, event);
     if (badArtifact) return { ...row, status: 'invalid', reason: badArtifact };
     if (event.kind !== condition.method) return { ...row, status: 'invalid', reason: '验收方式不一致' };
     if (event.kind === 'automated' && event.check !== condition.check) return { ...row, status: 'invalid', reason: '证据引用的检查与验收条件不一致' };
-    return { ...row, status: 'valid', reason: row.code_changed ? '记录后代码有改动，归档前请复核' : undefined };
+    return { ...row, status: 'valid', reason: row.code_changed ? `记录后${row.changed_files ? `改过 ${fileList(row.changed_files)}` : '代码有改动'}，归档前请复核` : undefined };
   });
 }
 

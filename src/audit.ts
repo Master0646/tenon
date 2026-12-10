@@ -24,7 +24,7 @@ export function recordAudit(root: string, id: string, input: unknown): Audit {
   const findings = ((v.findings ?? []) as unknown[]).map((f) => str(f, 'findings 的每一项'));
   if (v.verdict === 'fail' && !findings.length) throw new DevflowError('复核不通过时 findings 至少写一条问题');
   const ev: Audit = {
-    type: 'audited', at: new Date().toISOString(), worktree_hash: worktreeHash(root), verdict: v.verdict,
+    type: 'audited', at: new Date().toISOString(), worktree_hash: worktreeHash(root, id), verdict: v.verdict,
     reviewer: str(v.reviewer, 'reviewer', 128), summary: str(v.summary, 'summary', 500), findings,
   };
   appendEvent(root, id, ev);

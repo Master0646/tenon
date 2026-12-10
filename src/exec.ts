@@ -33,7 +33,7 @@ export function taskDone(root: string, id: string, task: string | undefined): De
   const tasks = loadTasks(root, id);
   const t = tasks.find((x) => x.id === task);
   if (!t) throw new DevflowError(`任务不存在：${task}`, `可选：${tasks.map((x) => x.id).join(', ')}`);
-  const currentHash = worktreeHash(root);
+  const currentHash = worktreeHash(root, id);
   const v2 = changeSchema(root, id) === 2;
   const done = v2 ? implementedTasks(root, id, currentHash) : doneTasks(root, id);
   if (v2) {

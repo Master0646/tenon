@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { archive, archiveSummary, archiveTarget, commitArchive, pendingTx, stageArchive } from '../src/archive.ts';
@@ -72,9 +72,13 @@ test('任务做完先等独立复核：不通过 needs_fix，通过才 ready_to_
   audit(dir, ID, 'fail');
   assert.deepEqual(st(), ['needs_fix', 'audit', '独立复核未通过：相邻功能被改坏']);
   write(dir, 'backend/src/Role.java', 'enum Role { ADMIN }\n'); // 按复核意见修复：旧结论不再适用
-  assert.deepEqual(st(), ['applying', 'audit', '任务已完成，等待独立复核']);
+  assert.deepEqual(st(), ['applying', 'audit', '任务已完成，等待独立复核；复核后改过 backend/src/Role.java，需要重新复核']);
   audit(dir, ID);
   assert.deepEqual(st(), ['ready_to_archive', undefined, '独立复核已通过（test-reviewer），可以归档']);
+  write(dir, '.claude/launch.json', '{}\n'); // 影响路径以外的临时文件：建了又删，复核不作废
+  assert.equal(status(dir), 'ready_to_archive');
+  rmSync(join(dir, '.claude'), { recursive: true });
+  assert.equal(status(dir), 'ready_to_archive');
   write(dir, 'backend/src/Role.java', 'enum Role { ADMIN, USER }\n');
   assert.equal(status(dir), 'applying');
   assert.deepEqual(deriveStatus(dir, ID).tasks, { done: 2, total: 2 });
@@ -100,7 +104,7 @@ test('归档检查：命令无法运行、运行中改动工作树时拒绝；�
   assert.throws(() => archive(missing, ID), (e: Error & { hint?: string }) => /命令无法运行/.test(e.hint ?? ''));
 
   const dirty = makeRepo();
-  ready(dirty, [{ name: 'build', run: 'echo out > build-output.txt' }]);
+  ready(dirty, [{ name: 'build', run: 'echo out > backend/build-output.txt' }]);
   done(dirty);
   assert.throws(() => archive(dirty, ID), (e: Error & { hint?: string }) => /代码发生变化/.test(e.hint ?? ''));
 
@@ -278,7 +282,7 @@ test('v2 CLI: evidence → completion, resume selects gaps; code edits keep proo
   const summary = archiveSummary(dir, stageArchive(dir, ID)).join('\n');
   assert.match(summary, /^检查：✓ tests$/m);
   assert.match(summary, /^独立复核：通过（test-reviewer）复核通过$/m);
-  assert.match(summary, /^  T1\/AC1 Reject ordinary user\n    自动：backend\/access\.test\.ts.*日志「status is 403」归档时核对\n    ! 记录后代码有改动，请复核$/m);
+  assert.match(summary, /^  T1\/AC1 Reject ordinary user\n    自动：backend\/access\.test\.ts.*日志「status is 403」归档时核对\n    ! 记录后改过 backend\/src\/Auth\.java，归档前请复核$/m);
   const r = commitArchive(dir, ID);
   assert.match(readFileSync(join(dir, r.target, 'events.jsonl'), 'utf8'), /"evidence_ids":\["[0-9a-f-]+"\]/);
 });
@@ -339,6 +343,7 @@ test('code_roots：代码哈希只算声明的仓库；兄弟仓库改动使验�
   mkdirSync(code);
   g(code, 'init', '-q');
   write(code, 'src/app.js', 'v1\n');
+  g(code, 'add', '-A'); // 已跟踪的文件才算代码；未跟踪的只算影响路径内的
   const rel = `../${code.split('/').pop()}`;
   write(dir, '.tenon/project.yaml', `schema_version: 1\nverify: []\ncode_roots: ["${rel}"]\nenforce: warn\n`);
   assert.deepEqual(validateProject(dir), []);

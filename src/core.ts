@@ -34,9 +34,9 @@ export interface Issue {
   hint?: string;
 }
 
-export function git(root: string, args: string[], env?: NodeJS.ProcessEnv): string {
+export function git(root: string, args: string[], env?: NodeJS.ProcessEnv, input?: string): string {
   return execFileSync('git', args, {
-    cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024,
+    cwd: root, env, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024,
   });
 }
 
@@ -337,46 +337,95 @@ export function staleLimit(root: string): number {
   } catch { return 24; }
 }
 
+/** 变更 change.yaml 里的 affected_paths；读不到时为空 */
+function affectedGlobs(root: string, id: string): string[] {
+  try {
+    const list = parse(readFileSync(join(changeDir(root, id), 'change.yaml'), 'utf8'))?.affected_paths;
+    return Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string' && p.trim() !== '') : [];
+  } catch { return []; }
+}
+
+const globSpecs = (globs: string[]): string[] => globs.map((g) => `:(glob)${g}`);
+
 /**
- * 代码内容哈希。未声明 code_roots 时是本仓库的工作树哈希；
- * 声明后只算列出的仓库：代码在兄弟仓库时改动能被发现，本仓库里的文档改动也不再让验证失效。
+ * 代码内容哈希：已跟踪的文件，加上变更 id 的 affected_paths 内未跟踪的文件。
+ * 影响路径以外的临时文件（如工具配置）不算，删掉它不会让复核与证据作废。
+ * 未声明 code_roots 时是本仓库的工作树哈希；声明后只算列出的仓库：
+ * 代码在兄弟仓库时改动能被发现，本仓库里的文档改动也不再让验证失效。
  */
-export function worktreeHash(root: string): string {
+export function worktreeHash(root: string, id?: string): string {
   const roots = codeRoots(root);
-  if (!roots) return 'git-tree:' + treeHash(root);
+  const groups = splitPaths(root, id ? affectedGlobs(root, id) : []);
+  if (!roots) return 'git-tree:' + treeHash(root, groups.get('.') ?? [], objectStore(root));
   const h = createHash('sha256');
   for (const rel of [...roots].sort()) {
     let tree: string;
-    try { tree = treeHash(resolve(root, rel)); }
+    try { tree = treeHash(resolve(root, rel), groups.get(rel.replace(/\/+$/, '')) ?? [], objectStore(root)); }
     catch { throw new DevflowError(`code_roots 中的 ${rel} 不是可用的 Git 仓库`, `检查 ${dfOf(root)}/project.yaml；路径相对本仓库根目录`); }
     h.update(rel + '\0' + tree + '\0');
   }
+  // shortcut: code_roots 下只存合成哈希，changedSince 列不出文件；需要时在 runtime 里记下每个仓库的树
   return 'git-trees:' + h.digest('hex');
 }
 
 /**
- * 一个仓库的工作树内容哈希（排除数据目录，遵守 .gitignore）。
+ * 算哈希时写出的树和文件对象留在数据目录的 runtime/objects（已 gitignore），之后能对比出改了哪些文件。
+ * 原对象库只读引用：Codex 沙箱里 .git 不可写。
+ * shortcut: 每个不同的工作树状态都会留下改动文件的对象，不做清理；占用变大时在归档后 prune
+ */
+function objectStore(root: string): string {
+  const dir = join(root, dfOf(root), 'runtime', 'objects');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function storeEnv(repo: string, store: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const objects = resolve(repo, git(repo, ['rev-parse', '--git-path', 'objects']).trim());
+  return {
+    ...process.env, ...extra, GIT_OBJECT_DIRECTORY: store,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: [objects, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(delimiter),
+  };
+}
+
+/**
+ * 一个仓库的代码内容哈希（排除数据目录，遵守 .gitignore）：已跟踪文件的当前内容，加上 globs 内的未跟踪文件。
  * 用临时索引 + write-tree 得到 git 树哈希：不受文件是否暂存、是否已提交影响。
  */
-function treeHash(root: string): string {
+function treeHash(root: string, globs: string[], store: string): string {
   const tmp = mkdtempSync(join(tmpdir(), 'tenon-idx-'));
   const index = join(tmp, 'index');
   const real = resolve(root, git(root, ['rev-parse', '--git-path', 'index']).trim());
   if (existsSync(real)) copyFileSync(real, index); // 复用 stat 缓存，避免大仓库全量重算
-  // 新对象写进临时目录，原对象库只读引用：Codex 沙箱里 .git 不可写
-  mkdirSync(join(tmp, 'objects'));
-  const objects = resolve(root, git(root, ['rev-parse', '--git-path', 'objects']).trim());
-  const env = {
-    ...process.env, GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: join(tmp, 'objects'),
-    GIT_ALTERNATE_OBJECT_DIRECTORIES: [objects, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(delimiter),
-  };
+  const env = storeEnv(root, store, { GIT_INDEX_FILE: index });
   try {
-    git(root, ['add', '-A', '--', '.'], env);
+    git(root, ['add', '-u', '--', '.'], env);
+    const untracked = globs.length ? git(root, ['ls-files', '-z', '--others', '--exclude-standard', '--', ...globSpecs(globs)], env) : '';
+    if (untracked) git(root, ['--literal-pathspecs', 'add', '--pathspec-from-file=-', '--pathspec-file-nul'], env, untracked);
     git(root, ['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', dfOf(root)], env);
     return git(root, ['write-tree'], env).trim();
   } finally {
-    rmSync(dirname(index), { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/**
+ * 记录 recorded 哈希之后改动过的文件（仓库内路径）；给了 globs 时只列其中的。
+ * 列不出来（code_roots 的合成哈希、旧版本记录的树已不在）时为 null。
+ */
+export function changedSince(root: string, recorded: string, current: string, globs: string[] = []): string[] | null {
+  if (recorded === current) return [];
+  const tree = (h: string) => (/^git-tree:[0-9a-f]+$/.test(h) ? h.slice('git-tree:'.length) : null);
+  const [a, b] = [tree(recorded), tree(current)];
+  if (!a || !b) return null;
+  try {
+    return git(root, ['diff-tree', '-r', '--name-only', '--no-renames', a, b, ...(globs.length ? ['--', ...globSpecs(globs)] : [])], storeEnv(root, objectStore(root)))
+      .split('\n').filter(Boolean);
+  } catch { return null; }
+}
+
+/** 文件清单的简短写法：最多 n 个，其余写"等 N 个" */
+export function fileList(files: string[], n = 3): string {
+  return files.length > n ? `${files.slice(0, n).join('、')} 等 ${files.length} 个文件` : files.join('、');
 }
 
 export function changeSchema(root: string, id: string): number {
@@ -391,7 +440,7 @@ export function changeSchema(root: string, id: string): number {
 export function doneTasks(root: string, id: string, hash?: string): Set<string> {
   const cycle = approvalCycle(root, id);
   if (changeSchema(root, id) === 2) {
-    const current = hash ?? worktreeHash(root);
+    const current = hash ?? worktreeHash(root, id);
     return new Set(readEvents(root, id).flatMap((e) => (e.type === 'task-done' && (e.approval_id === cycle.approval_id || e.worktree_hash === current) ? [e.task] : [])));
   }
   return new Set(cycle.events.flatMap((e) => (e.type === 'task-done' && (!e.approval_id || e.approval_id === cycle.approval_id) ? [e.task] : [])));
@@ -401,14 +450,14 @@ export function doneTasks(root: string, id: string, hash?: string): Set<string> 
 export function implementedTasks(root: string, id: string, hash?: string): Set<string> {
   if (changeSchema(root, id) !== 2) return doneTasks(root, id, hash);
   const cycle = approvalCycle(root, id);
-  const current = hash ?? worktreeHash(root);
+  const current = hash ?? worktreeHash(root, id);
   return new Set(readEvents(root, id).flatMap((e) =>
     e.type === 'task-done' && (e.approval_id === cycle.approval_id || e.worktree_hash === current) && (e.completion_version === 2 || e.completion_version === undefined) ? [e.task] : []));
 }
 
 /** 本轮批准后、针对当前代码的最近一次独立复核；记录后代码改过就没有 */
 export function currentAudit(root: string, id: string, hash?: string): Extract<DevflowEvent, { type: 'audited' }> | undefined {
-  const current = hash ?? worktreeHash(root);
+  const current = hash ?? worktreeHash(root, id);
   return approvalCycle(root, id).events.findLast((e): e is Extract<DevflowEvent, { type: 'audited' }> => e.type === 'audited' && e.worktree_hash === current);
 }
 

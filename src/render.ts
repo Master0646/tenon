@@ -1,14 +1,14 @@
 // tenon render：把被审文件确定性地拼成 am 草稿，再交给随包附带的 am 渲染为离线 HTML
 import { evidenceMatrix } from './evidence.ts';
-import { approvalDiff, decisionAnswers } from './status.ts';
+import { approvalDiff, decisionAnswers, movedSinceApproval } from './status.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { dfOf, DevflowError, changeRel, hashFiles, parseEvents, reviewedFiles, sha256, specCaps, type DevflowEvent, type Issue } from './core.ts';
+import { dfOf, DevflowError, approvalCycle, changeRel, git, hashFiles, parseEvents, reviewedFiles, sha256, specCaps, type DevflowEvent, type Issue } from './core.ts';
 import type { Feedback } from './feedback.ts';
 import { parseDelta } from './spec.ts';
 import { deriveStatus, workNode } from './status.ts';
@@ -95,6 +95,26 @@ export function lineDiff(before: string | null, after: string | null): string {
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/** 批准后改动了影响路径的提交，以及被改文件从批准时的基线到 HEAD 的差异（最多 10 个文件） */
+function commitsPanel(root: string, moved: { rel: string; base: string; files: string[] }[]): string {
+  const commits: string[] = [];
+  const diffs: string[] = [];
+  for (const { rel, base, files } of moved) {
+    const repo = resolve(root, rel);
+    const show = (rev: string, file: string) => { try { return git(repo, ['show', `${rev}:${file}`]); } catch { return null; } };
+    for (const line of git(repo, ['--literal-pathspecs', 'log', '--format=%h%x09%s', `${base}..HEAD`, '--', ...files]).split('\n').filter(Boolean)) {
+      const [h, subject = ''] = line.split('\t');
+      commits.push(`- \`${h}\`${rel === '.' ? '' : `（${cell(rel)}）`} ${cell(subject)}`);
+    }
+    for (const file of files) {
+      if (diffs.length >= 10) break;
+      diffs.push(`### ${cell(rel === '.' ? file : `${rel}/${file}`)}\n\n${lineDiff(show(base, file) ?? '', show('HEAD', file))}`);
+    }
+  }
+  const total = moved.reduce((n, m) => n + m.files.length, 0);
+  return `## 批准后的提交（${commits.length} 个提交改动了 ${total} 个影响路径内的文件）\n批准后这些提交改动了影响路径。看一下差异：方案仍然成立就重新批准；不成立请 Agent 改方案。\n\n${commits.join('\n')}\n\n${diffs.join('\n\n')}${total > diffs.length ? `\n\n另有 ${total - diffs.length} 个文件未列出差异。` : ''}`;
 }
 
 // 进度条的 5 段，每段包含哪些工作节点（workNode 的 label 前缀）
@@ -202,6 +222,11 @@ export function buildDraft(root: string, id: string, notes: (Feedback & { read: 
   panels.push(`## 进展与待办\n${progressRow(node.label)}\n\n**要你做什么**：${escapeInline(todo)}\n\n### ${settled ? '已拍板' : '待你拍板'}（${decisions.length} 项）\n\n${asks.join(settled ? '\n' : '\n\n') || '没有需要你拍板的事项。'}`);
   panels.push(`## 方案要点与影响范围\n### 方案要点\n\n${points}\n\n### 影响范围\n\n${meta?.affected_paths.map((p) => `- \`${p.replace(/`/g, '')}\``).join('\n') || '- 未填写'}`);
 
+  // 批准后有提交改动了影响路径：列出这些提交和文件差异，人据此判断方案是否还成立
+  const approved = st.status === 'rebase_required' ? approvalCycle(root, id).approved : undefined;
+  const moved = approved ? movedSinceApproval(root, id, approved).moved : [];
+  if (moved.length) panels.push(commitsPanel(root, moved));
+
   // 重新批准：只列改动的行；没改的面板在标题上注明，可以不再看
   const changed = diff.available ? diff.files : [];
   if (changed.length) panels.push(`## 批准差异（${changed.length} 个文件，相对上次批准）\n${changed.map((f) => `### ${cell(f.path)}\n\n${lineDiff(f.before, f.after)}`).join('\n\n')}`);
@@ -209,7 +234,7 @@ export function buildDraft(root: string, id: string, notes: (Feedback & { read: 
   const valid = matrix.filter((e) => e.status === 'valid').length;
   const changedAfter = matrix.filter((e) => e.code_changed).length;
   if (!matrix.length) panels.push('## 验收矩阵\n这个变更没有需要登记证据的验收条件。');
-  else panels.push(`## 验收矩阵\n证据齐全 ${valid}/${matrix.length}${changedAfter ? `，其中 ${changedAfter} 条记录后代码有改动` : ''}。人工证据不单独确认：归档即认可下表全部内容，请在归档前逐条核对依据\n\n| 验收条件 | 状态 | 依据 | 说明 |\n| --- | --- | --- | --- |\n${matrix.map((e) => `| ${cell(e.task + ' / ' + e.acceptance + ' ' + e.text)} | ${MATRIX_STATUS[e.status]} | ${cell(e.basis ?? (e.method === 'manual' ? '人工' : '自动'))} | ${cell(e.status === 'valid' ? '' : e.reason ?? '')} |`).join('\n')}`);
+  else panels.push(`## 验收矩阵\n证据齐全 ${valid}/${matrix.length}${changedAfter ? `，其中 ${changedAfter} 条记录后代码有改动` : ''}。人工证据不单独确认：归档即认可下表全部内容，请在归档前逐条核对依据\n\n| 验收条件 | 状态 | 依据 | 说明 |\n| --- | --- | --- | --- |\n${matrix.map((e) => `| ${cell(e.task + ' / ' + e.acceptance + ' ' + e.text)} | ${MATRIX_STATUS[e.status]} | ${cell(e.basis ?? (e.method === 'manual' ? '人工' : '自动'))} | ${cell(e.reason ?? '')} |`).join('\n')}`);
 
   const proposal = read(`${base}/proposal.md`);
   panels.push(`## A 提案（${proposal.split('\n').filter((l) => /^\s*[-*]\s/.test(l)).length} 条${same('proposal.md')}）\n${toPanelBody(proposal, `${base}/proposal.md`, problems) || '（空）'}`);

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { approvalCycle, headCommit } from '../src/core.ts';
+import { approvalCycle, headCommit, worktreeHash } from '../src/core.ts';
 import { approve } from '../src/status.ts';
 import { evidenceIssues, evidenceMatrix, recordEvidence } from '../src/evidence.ts';
+import { buildDraft } from '../src/render.ts';
 import { addEvent, append, at, makeRepo, write, writeChange } from './fixture.ts';
 
 const ID = 'evidence-case';
@@ -78,9 +79,38 @@ test('evidence: code changes keep existing proof but flag it for review at archi
   const [row] = evidenceMatrix(root, ID);
   assert.equal(row.status, 'valid');
   assert.equal(row.code_changed, true);
-  assert.match(row.reason ?? '', /记录后代码有改动/);
+  assert.deepEqual(row.changed_files, ['backend/access.test.ts']);
+  assert.match(row.reason ?? '', /^记录后改过 backend\/access\.test\.ts，归档前请复核$/);
+  // 审查页的验收矩阵：有效证据的说明列写出改了哪个文件（原来是空的）
+  assert.match(buildDraft(root, ID).draft, /\| 有效 \| [^|]+ \| 记录后改过 backend\/access\.test\.ts，归档前请复核 \|/);
   recordEvidence(root, ID, automatic);
   assert.equal(evidenceMatrix(root, ID)[0].code_changed, undefined);
+});
+
+test('evidence: 影响路径以外的改动不标；影响路径以外的未跟踪文件不算代码', () => {
+  const root = ready();
+  recordEvidence(root, ID, automatic);
+  append(root, 'docs/readme.md', 'docs only\n'); // 已跟踪，但不在 backend/** 内
+  const [row] = evidenceMatrix(root, ID);
+  assert.equal(row.code_changed, undefined);
+  assert.equal(row.reason, undefined);
+  const before = worktreeHash(root, ID);
+  write(root, '.claude/launch.json', '{}\n'); // 影响路径以外的临时文件
+  assert.equal(worktreeHash(root, ID), before);
+  write(root, 'backend/New.java', 'class New {}\n'); // 影响路径内的新文件算
+  assert.notEqual(worktreeHash(root, ID), before);
+  assert.deepEqual(evidenceMatrix(root, ID)[0].changed_files, ['backend/New.java']);
+});
+
+test('evidence: 旧版本记录的树已不在时，只说代码有改动', () => {
+  const root = ready();
+  recordEvidence(root, ID, automatic);
+  rmSync(join(root, '.tenon/runtime/objects'), { recursive: true, force: true });
+  append(root, 'backend/access.test.ts', ' // changed\n');
+  const [row] = evidenceMatrix(root, ID);
+  assert.equal(row.code_changed, true);
+  assert.equal(row.changed_files, undefined);
+  assert.equal(row.reason, '记录后代码有改动，归档前请复核');
 });
 
 test('evidence: approval revision keeps evidence only while the acceptance condition and code are unchanged', async () => {

@@ -44,8 +44,10 @@ test('AC2 工作树哈希与改动前的算法相同，且不往 .git 写对象�
   write(dir, 'backend/src/New.java', 'class New {}\n');
   const objects = () => readdirSync(join(dir, '.git/objects'), { recursive: true }).length;
   const before = objects();
-  const hash = worktreeHash(dir);
+  writeChange(dir, ID); // affected_paths: backend/**，New.java 在内
+  const hash = worktreeHash(dir, ID);
   assert.equal(objects(), before, '算哈希不应往 .git/objects 写对象');
+  assert.notEqual(worktreeHash(dir), hash, '不给变更时只算已跟踪文件');
 
   // 改动前的算法：临时索引，对象直接写进仓库
   const tmp = mkdtempSync(join(tmpdir(), 'tenon-old-'));

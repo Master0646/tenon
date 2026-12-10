@@ -230,7 +230,7 @@ const LAYOUT_SCRIPT = `<script>
   review();
   first.classList.add('df-moved');
   head.after(nav);
-  const SHORT = { 方案要点与影响范围: '要点', 验收矩阵: '验收', 规范增量: '规范', 任务与依赖: '任务', 被审文件与内容哈希: '文件' };
+  const SHORT = { 方案要点与影响范围: '要点', 批准后的提交: '提交', 验收矩阵: '验收', 规范增量: '规范', 任务与依赖: '任务', 被审文件与内容哈希: '文件' };
   const panels = [...doc.querySelectorAll('.am-panel[id]')].filter((p) => !p.classList.contains('df-moved'));
   const links = panels.map((p) => {
     const h2 = p.querySelector('h2');

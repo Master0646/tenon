@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildDraft, render, toPanelBody, type Problem } from '../src/render.ts';
 import { approve, deriveStatus } from '../src/status.ts';
-import { append, cli, makeRepo, write, writeChange } from './fixture.ts';
+import { append, cli, commit, makeRepo, write, writeChange } from './fixture.ts';
 
 const ID = 'role-access';
 
@@ -77,4 +77,21 @@ test('render 拒绝校验不通过或含不安全写法的变更；CLI 输出', 
   const r = cli(dir, 'render', ID, '--json');
   assert.equal(r.status, 0, r.stderr);
   assert.match(JSON.parse(r.stdout).file, /\.tenon\/runtime\/rendered\/role-access\.html$/);
+});
+
+test('需重新批准：审查页列出触发的提交和被改文件从批准基线到 HEAD 的差异', () => {
+  const dir = makeRepo();
+  writeChange(dir, ID);
+  approve(dir, ID);
+  write(dir, 'backend/src/Auth.java', 'class Auth { int x; }\n');
+  write(dir, 'docs/readme.md', 'other\n');
+  commit(dir, '给 Auth 加字段', true);
+  assert.equal(deriveStatus(dir, ID).status, 'rebase_required');
+  const { draft } = buildDraft(dir, ID);
+  assert.match(draft, /## 批准后的提交（1 个提交改动了 1 个影响路径内的文件）/);
+  assert.match(draft, /^- `[0-9a-f]{7,}` 给 Auth 加字段$/m);
+  assert.match(draft, /### backend\/src\/Auth\.java\n\n```diff\n@@[^\n]*\n-class Auth \{\}\n\+class Auth \{ int x; \}/);
+  assert.doesNotMatch(draft, /### docs\/readme\.md/); // 影响路径以外的文件不列
+  approve(dir, ID);
+  assert.doesNotMatch(buildDraft(dir, ID).draft, /批准后的提交/);
 });
