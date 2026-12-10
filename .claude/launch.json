@@ -1,0 +1,43 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "review-demo",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "/tmp/tenon-review-demo/serve.ts"
+      ],
+      "port": 4517
+    },
+    {
+      "name": "review-demo-4519",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "/tmp/tenon-review-demo/serve-4519.ts"
+      ],
+      "port": 4519
+    },
+    {
+      "name": "render-demo",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "4518",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "/tmp/tenon-review-demo/repo/.tenon/runtime/rendered"
+      ],
+      "port": 4518
+    },
+    {
+      "name": "decide-test",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "/tmp/tenon-decide-test/serve.ts"
+      ],
+      "port": 4519
+    }
+  ]
+}
