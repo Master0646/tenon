@@ -190,14 +190,14 @@ export function buildDraft(root: string, id: string, notes: (Feedback & { read: 
   // 当前内容已批准时不再让人选：列出批准时定下的结论
   const settled = !['draft', 'rebase_required'].includes(st.status);
   const asks = settled
-    ? decisionAnswers(root, id).map((d) => `- ${escapeInline(d.question)} → **${escapeInline(d.answer)}**${d.by === 'human' ? '' : '（未作答，按推荐项）'}`)
+    ? decisionAnswers(root, id).map((d) => `- ${escapeInline(d.question)} → **${escapeInline(d.answer)}**${d.by === 'human' ? '' : '（未作答，按推荐项）'}${d.reason ? `（理由：${escapeInline(d.reason.replace(/\n/g, ' '))}）` : ''}`)
     : decisions.map((d) => `\`\`\`\`ask\n${escapeInline(d.question)}\n${d.options.map((o) => `${o === d.recommend ? '*' : '-'} ${escapeInline(o)}`).join('\n')}\n\`\`\`\``);
   const points = meta?.summary?.length ? meta.summary.map((s) => `- ${escapeInline(s.replace(/\n/g, ' '))}`).join('\n') : `- ${cell(meta?.title ?? id)}\n- （change.yaml 没有填写 summary）`;
   // 首屏只放：现在到哪一步、要你做什么、待拍板事项（审查台的批准按钮从第一个面板里读选项）
   const node = workNode(root, id, st);
   // 这段只在离线页上看得到（审查台把它拆进页边栏），离线页没有批准按钮，写明两种批准方式
   const todo = node.label === '待你批准'
-    ? `${decisions.length ? `选好 ${decisions.length} 个待拍板事项后批准` : '看完方案后批准'}：在审查台（tenon review）里点「批准此版本」，或在终端运行面板 E 里的批准命令`
+    ? `${decisions.length ? `选好 ${decisions.length} 个待拍板事项后批准` : '看完方案后批准'}：在审查台（tenon review）里点「批准此版本」，或在终端运行面板 E 里的批准命令${decisions.length ? '（终端批准按推荐项记录）' : ''}`
     : todoText(node, decisions.length);
   panels.push(`## 进展与待办\n${progressRow(node.label)}\n\n**要你做什么**：${escapeInline(todo)}\n\n### ${settled ? '已拍板' : '待你拍板'}（${decisions.length} 项）\n\n${asks.join(settled ? '\n' : '\n\n') || '没有需要你拍板的事项。'}`);
   panels.push(`## 方案要点与影响范围\n### 方案要点\n\n${points}\n\n### 影响范围\n\n${meta?.affected_paths.map((p) => `- \`${p.replace(/`/g, '')}\``).join('\n') || '- 未填写'}`);
@@ -247,7 +247,7 @@ export function buildDraft(root: string, id: string, notes: (Feedback & { read: 
   const verifyTable = verify.length
     ? `检查命令（\`${dfOf(root)}/project.yaml\` 的 verify，归档时运行，全部通过才能归档）：\n\n| name | run | cwd |\n| --- | --- | --- |\n${verify.map((v) => `| ${cell(String(v.name ?? ''))} | \`${String(v.run ?? '').replace(/[`|\n]/g, ' ')}\` | ${cell(String(v.cwd ?? '.'))} |`).join('\n')}`
     : `未声明检查命令（\`${dfOf(root)}/project.yaml\` 的 verify 为空）：归档时不运行任何检查。`;
-  panels.push(`## E 被审文件与内容哈希（${files.length} 个文件）\n${verifyTable}\n\n批准时绑定的哈希：\`${hash}\`\n\n| 文件 | 内容 sha256 |\n| --- | --- |\n${files.map((f) => `| \`${f}\` | \`${sha256(readFileSync(join(root, f))).slice(7, 19)}…\` |`).join('\n')}\n\n批准方式二选一。哈希与本页不一致时都会拒绝批准：\n\n- 审查台：在你自己的终端运行一次 \`tenon review\`，之后都在浏览器里点「批准此版本」。\n- 终端：复制下面的命令运行。\n\n\`\`\`bash\ntenon approve ${id} --hash ${hash.slice(7, 19)}\n\`\`\``);
+  panels.push(`## E 被审文件与内容哈希（${files.length} 个文件）\n${verifyTable}\n\n批准时绑定的哈希：\`${hash}\`\n\n| 文件 | 内容 sha256 |\n| --- | --- |\n${files.map((f) => `| \`${f}\` | \`${sha256(readFileSync(join(root, f))).slice(7, 19)}…\` |`).join('\n')}\n\n批准方式二选一。哈希与本页不一致时都会拒绝批准：\n\n- 审查台：在你自己的终端运行一次 \`tenon review\`，之后都在浏览器里点「批准此版本」。\n- 终端：复制下面的命令运行。${meta?.decisions?.length ? '待拍板事项按推荐项记录，要选其他项请用审查台。' : ''}\n\n\`\`\`bash\ntenon approve ${id} --hash ${hash.slice(7, 19)}\n\`\`\``);
 
   // 批注是人写的任意文字：HTML 与 Markdown 记号都转成字符实体，按纯文本显示（不会变成链接、代码或页面代码）
   const plain = (s: string) => s.replace(/&/g, '&amp;').replace(/[<>`*_[\]~\\|!#]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\s+/g, ' ').trim();
@@ -573,7 +573,7 @@ export function renderArchived(root: string, id: string, extra = ''): string {
   const picked = events.findLast((e) => e.type === 'approved')?.decisions ?? [];
   const decisions = (Array.isArray(meta.decisions) ? meta.decisions : []).map((d: any) => {
     const hit = picked.find((p) => p.question === d?.question);
-    return `- ${escapeInline(str(d?.question))} → **${escapeInline(hit?.answer ?? str(d?.recommend))}**${hit ? '' : '（未作答，按推荐项）'}`;
+    return `- ${escapeInline(str(d?.question))} → **${escapeInline(hit?.answer ?? str(d?.recommend))}**${hit ? '' : '（未作答，按推荐项）'}${hit?.reason ? `（理由：${escapeInline(str(hit.reason).replace(/\n/g, ' '))}）` : ''}`;
   });
   const summary = (Array.isArray(meta.summary) ? meta.summary : []).map((s: unknown) => `- ${escapeInline(str(s).replace(/\n/g, ' '))}`);
   const archivedAt = events.findLast((e) => e.type === 'archived')?.at;

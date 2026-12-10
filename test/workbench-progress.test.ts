@@ -82,7 +82,7 @@ function withArchive(): string {
     write(dir, `${base}/specs/auth/spec.md`, '## ADDED Requirements\n\n### Requirement: 旧需求\n系统 SHALL 做旧事。\n\n#### Scenario: 场景\n- WHEN 甲\n- THEN 乙\n');
     const at = old === '2026-01-02-older' ? '2026-01-05T00:00:00.000Z' : '2026-03-05T00:00:00.000Z';
     write(dir, `${base}/events.jsonl`, [
-      { type: 'approved', at, actor: 'tester', hash: 'sha256:x', base_commit: 'abc', spec_base: {}, decisions: [{ question: '用哪种？', answer: '乙' }] },
+      { type: 'approved', at, actor: 'tester', hash: 'sha256:x', base_commit: 'abc', spec_base: {}, decisions: [{ question: '用哪种？', answer: '乙', reason: '乙更省事' }] },
       { type: 'archived', at, actor: 'tester' },
     ].map((e) => JSON.stringify(e)).join('\n') + '\n');
   }
@@ -113,6 +113,7 @@ test('AC2 首页把轮到你的变更排在最前并显示工作节点、没有�
     }
     assert.match(page, /旧变更 2026-03-04-newer/);
     assert.match(page, /用哪种？ → \*\*乙\*\*|用哪种？ → <strong>乙<\/strong>/);
+    assert.match(page, /用哪种？ → <strong>乙<\/strong>（理由：乙更省事）/); // 拍板理由随归档留下
     assert.match(page, /旧提案/);
     assert.doesNotMatch(page, /<b>原文<\/b>/); // 被审文件里的原始 HTML 不进页面
     assert.match(page, /旧设计/);

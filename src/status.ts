@@ -157,7 +157,7 @@ export function prepareApproval(root: string, id: string): Of<'approved'> {
 }
 
 /** 写入批准；expectHash 用于确认"人看到的"与"写入的"是同一份内容 */
-export function approve(root: string, id: string, expectHash?: string, decisions?: { question: string; answer: string }[]): Of<'approved'> {
+export function approve(root: string, id: string, expectHash?: string, decisions?: { question: string; answer: string; reason?: string }[]): Of<'approved'> {
   const ev = prepareApproval(root, id);
   if (decisions?.length) ev.decisions = decisions;
   if (expectHash && ev.hash !== expectHash) {
@@ -187,12 +187,12 @@ export function approve(root: string, id: string, expectHash?: string, decisions
   return ev;
 }
 
-/** 每个待拍板事项的结论：人在审查台选的，或未作答时的推荐项 */
-export function decisionAnswers(root: string, id: string): { question: string; answer: string; by: 'human' | 'recommend' }[] {
+/** 每个待拍板事项的结论：人在审查台选的（可带理由），或未作答时的推荐项 */
+export function decisionAnswers(root: string, id: string): { question: string; answer: string; by: 'human' | 'recommend'; reason?: string }[] {
   const picked = approvalCycle(root, id).approved?.decisions ?? [];
   return (loadChangeMeta(root, id)?.decisions ?? []).map((d) => {
     const hit = picked.find((p) => p.question === d.question && d.options.includes(p.answer));
-    return hit ? { question: d.question, answer: hit.answer, by: 'human' as const } : { question: d.question, answer: d.recommend, by: 'recommend' as const };
+    return hit ? { question: d.question, answer: hit.answer, by: 'human' as const, ...(hit.reason ? { reason: hit.reason } : {}) } : { question: d.question, answer: d.recommend, by: 'recommend' as const };
   });
 }
 

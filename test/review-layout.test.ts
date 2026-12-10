@@ -79,6 +79,16 @@ test('approve --hash：一致时不问 y 直接批准；不一致、太短时拒
   assert.equal(deriveStatus(dir, ID).status, 'approved');
 });
 
+test('终端批准有待拍板事项时：先列出问题和推荐项，写明按推荐项记录、改选去审查台', { skip: !hasScript && '需要 script 命令' }, () => {
+  const dir = makeRepo();
+  writeChange(dir, ID);
+  write(dir, `.tenon/changes/${ID}/change.yaml`, 'schema_version: 1\ntitle: 新增角色权限\naffected_paths:\n  - backend/**\nsummary:\n  - 用户列表只允许 ADMIN 访问\ndecisions:\n  - question: 普通用户访问时返回什么？\n    options: [返回 403, 返回空列表]\n    recommend: 返回 403\n');
+  const ok = tty(dir, null, 'approve', ID, '--hash', buildDraft(dir, ID).hash.slice(7, 19)).stdout;
+  assert.match(ok, /待拍板（1 项，终端批准按推荐项记录；要选其他项，在审查台 tenon review 里选好后点「批准此版本」）：\s+1\. 普通用户访问时返回什么？ → 返回 403/);
+  assert.match(ok, /已批准 role-access；1 项拍板按推荐项记录/);
+  assert.equal(deriveStatus(dir, ID).status, 'approved');
+});
+
 test('长段落：超过 3 句 warn 定位首行；列表、表格、代码块不算；CLI 退出码 0', () => {
   const long = '第一句。第二句。第三句。第四句。第五句。';
   const ws = longParagraphs(`# 设计\n\n简短一段。\n\n${long}\n续行也算。\n`, 'd.md');

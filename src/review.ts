@@ -77,11 +77,12 @@ function changeVersion(root: string, id: string): string {
 function approvalHistory(root: string, id: string): string {
   const approvals = readEvents(root, id).filter((event) => event.type === 'approved');
   if (!approvals.length) return '';
+  const asked = (loadChangeMeta(root, id)?.decisions?.length ?? 0) > 0;
   const items = approvals.slice().reverse().map((event) => {
     if (event.type !== 'approved') return '';
     const decisions = event.decisions?.length
-      ? `<ul>${event.decisions.map((decision) => `<li><span>${esc(decision.question)}</span><b>${esc(decision.answer)}</b></li>`).join('')}</ul>`
-      : '<p>本次批准没有待拍板事项。</p>';
+      ? `<ul>${event.decisions.map((decision) => `<li><span>${esc(decision.question)}</span><b>${esc(decision.answer)}</b>${decision.reason ? `<small>理由：${esc(decision.reason)}</small>` : ''}</li>`).join('')}</ul>`
+      : asked ? '<p>在终端批准：待拍板事项按推荐项记录。</p>' : '<p>本次批准没有待拍板事项。</p>';
     return `<li><time datetime="${esc(event.at)}">${esc(when(event.at))}</time> · 批准人 ${esc(event.actor)}<br><code title="${esc(event.hash)}">版本 ${esc(event.hash.slice(7, 19))}</code>${decisions}</li>`;
   }).join('');
   return `<details class="df-approval-history"><summary>批准记录（${approvals.length}）</summary><ol>${items}</ol></details>`;
@@ -168,10 +169,55 @@ const LAYOUT_SCRIPT = `<script>
     for (let n = h3.nextElementSibling; n; n = n.nextElementSibling) rest.push(n);
     decision.append(h3, ...rest, ...first.querySelectorAll('fieldset.am-ask'));
   }
-  // 待拍板事项默认选中推荐项：没改的就按推荐批准
-  for (const ask of decision.querySelectorAll('fieldset.am-ask')) {
+  // 待拍板事项默认选中：重新批准时选上次批准的结论并标「上次选的」，否则选推荐项
+  let last = [];
+  try { last = JSON.parse(decision.dataset.last || '[]'); } catch { /* 数据坏了：按推荐项 */ }
+  const asks = [...decision.querySelectorAll('fieldset.am-ask')];
+  const warn = document.querySelector('.df-ask-warn');
+  // 选了非推荐项：方案正文是按推荐项写的，提示人批准后多半要再批一次，并给出「发给 Agent 改方案」
+  const review = () => {
+    let n = 0;
+    for (const ask of asks) {
+      const picked = ask.querySelector('.am-ask-opt input:checked');
+      const off = !!picked && !picked.hasAttribute('data-suggested');
+      if (off) n++;
+      const why = ask.querySelector('.df-ask-why');
+      why.hidden = !off && !why.querySelector('input').value.trim();
+    }
+    if (!warn) return;
+    warn.hidden = !n;
+    const head = document.createElement('b');
+    head.textContent = '你改选了 ' + n + ' 项拍板。';
+    const more = document.createElement('span');
+    more.textContent = '方案是按推荐项写的：规范或验收依赖这一项时，批准后 Agent 会停下来改方案，再请你批一次。也可以先发给 Agent 改好再批。';
+    warn.querySelector('p').replaceChildren(head, more);
+  };
+  asks.forEach((ask, k) => {
+    const options = [...ask.querySelectorAll('.am-ask-opt input')];
+    const prev = last[k];
+    const before = prev && options[prev.i];
+    if (before) {
+      // 标记不看当前选中哪项：浏览器刷新时会恢复人刚才点过的选项
+      if (!ask.querySelector(':checked')) before.checked = true;
+      const tag = document.createElement('span');
+      tag.className = 'df-ask-last';
+      tag.textContent = '上次选的';
+      before.closest('.am-ask-opt').querySelector('.am-ask-label').append(tag);
+    }
     const recommended = ask.querySelector('input[data-suggested]');
     if (recommended && !ask.querySelector(':checked')) recommended.checked = true;
+    // 理由：选了非推荐项时出现，记进批准记录，之后问「为什么」能查到
+    const why = document.createElement('label');
+    why.className = 'df-ask-why';
+    const cap = document.createElement('span');
+    cap.textContent = '理由（选填，记进批准记录）';
+    const box = document.createElement('input');
+    box.type = 'text';
+    box.maxLength = 200;
+    box.value = (prev && prev.reason) || '';
+    why.append(cap, box);
+    ask.append(why);
+    ask.addEventListener('change', review);
     // 窄窗口里收成一行，点「改选」展开；没有选中项的一开始就展开
     const edit = document.createElement('button');
     edit.type = 'button';
@@ -180,7 +226,8 @@ const LAYOUT_SCRIPT = `<script>
     edit.addEventListener('click', () => flip(!ask.hasAttribute('data-open')));
     ask.append(edit);
     flip(!ask.querySelector(':checked'));
-  }
+  });
+  review();
   first.classList.add('df-moved');
   head.after(nav);
   const SHORT = { 方案要点与影响范围: '要点', 验收矩阵: '验收', 规范增量: '规范', 任务与依赖: '任务', 被审文件与内容哈希: '文件' };
@@ -280,12 +327,15 @@ const BAR_SCRIPT = `<script>
     if (!b) return;
     const a = b.dataset.df;
     if (a === 'approve' && Number(document.documentElement.dataset.dfNotes || 0) > 0) return say('还有没发送的批注：先发送或删除，再批准', true);
-    // 待拍板事项按顺序提交选中项的序号；没选的用推荐项
-    if (a === 'approve') post('approve', { hash: b.dataset.hash, answers: [...document.querySelectorAll('.df-decision fieldset.am-ask')].map((f) => {
-      const inputs = [...f.querySelectorAll('input')];
-      const i = inputs.findIndex((x) => x.checked);
-      return i >= 0 ? i : inputs.findIndex((x) => x.hasAttribute('data-suggested'));
-    }) });
+    // 待拍板事项按顺序提交选中项的序号（没选的用推荐项）和理由
+    if (a === 'approve') {
+      const asks = [...document.querySelectorAll('.df-decision fieldset.am-ask')];
+      post('approve', { hash: b.dataset.hash, answers: asks.map((f) => {
+        const inputs = [...f.querySelectorAll('.am-ask-opt input')];
+        const i = inputs.findIndex((x) => x.checked);
+        return i >= 0 ? i : inputs.findIndex((x) => x.hasAttribute('data-suggested'));
+      }), reasons: asks.map((f) => { const x = f.querySelector('.df-ask-why input'); return x ? x.value.trim() : ''; }) });
+    }
     // 不用浏览器原生确认框：内嵌浏览器会屏蔽它，点了没有反应。改为同一个按钮点两次
     if (a === 'archive') {
       if (b.dataset.armed) post('archive', {}, () => { location.href = bar.dataset.home; });
@@ -506,8 +556,20 @@ const FEEDBACK_SCRIPT = `<script>
       } else say('批注已保存，共 ' + load().length + ' 条未发送');
     }
     if (a === 'del') { const l = load(); l.splice(Number(b.dataset.i), 1); save(l); render(); }
-    if (a === 'send') {
-      const items = load();
+    // 改选了拍板项：连同没发送的批注一起发给 Agent，请它按人选的项改方案，改完再批
+    const optionText = (input) => {
+      const label = input && input.closest('.am-ask-opt').querySelector('.am-ask-label');
+      return label ? [...label.childNodes].filter((n) => !(n.classList && n.classList.contains('df-ask-last'))).map((n) => n.textContent).join('').trim() : '';
+    };
+    const changed = () => [...document.querySelectorAll('.df-decision fieldset.am-ask')].flatMap((f) => {
+      const on = f.querySelector('.am-ask-opt input:checked');
+      if (!on || on.hasAttribute('data-suggested')) return [];
+      const pick = optionText(on);
+      const why = (f.querySelector('.df-ask-why input') || {}).value || '';
+      return [{ panel: '待拍板事项', quote: cut(f.querySelector('.am-ask-q').textContent.trim(), 400), note: cut('改选「' + pick + '」（方案按推荐项「' + optionText(f.querySelector('input[data-suggested]')) + '」写）。请把这一项的推荐改成「' + pick + '」，按它改规范、验收和设计，改完再请我批准。' + (why.trim() ? '\\n理由：' + why.trim() : ''), 2000) }];
+    });
+    if (a === 'send' || a === 'decide') {
+      const items = a === 'decide' ? [...changed(), ...load()] : load();
       if (!items.length) return;
       b.disabled = true;
       try {
@@ -535,7 +597,8 @@ function actionBar(root: string, id: string, token: string, hash: string): strin
   if (st.status === 'draft' || st.status === 'rebase_required') {
     try {
       prepareApproval(root, id);
-      sign = `${send}<div class="df-stamp"><p class="df-stamp-cap">签字付印 · 签的就是这一版</p><div class="df-sign-ver"><span>批准绑定的版本</span><code title="${esc(hash)}">${esc(hash.slice(7, 19))}</code></div><button type="button" data-df="approve" data-hash="${esc(hash)}">批准此版本</button></div>`;
+      const warn = meta?.decisions?.length ? '<div class="df-ask-warn" hidden><p></p><button type="button" data-fb="decide">发给 Agent 改方案</button></div>' : '';
+      sign = `${send}${warn}<div class="df-stamp"><p class="df-stamp-cap">签字付印 · 签的就是这一版</p><div class="df-sign-ver"><span>批准绑定的版本</span><code title="${esc(hash)}">${esc(hash.slice(7, 19))}</code></div><button type="button" data-df="approve" data-hash="${esc(hash)}">批准此版本</button></div>`;
     } catch (e) {
       if (!(e instanceof DevflowError)) throw e;
       sign = `<p>现在不能批准：${esc(e.message)}${e.hint ? `。${esc(e.hint.replace(/\n/g, '；'))}` : ''}</p>${send}`;
@@ -557,7 +620,7 @@ function actionBar(root: string, id: string, token: string, hash: string): strin
 <nav class="df-toc" aria-label="页内导航"></nav>
 <div class="df-desk"><aside class="df-margin" aria-label="审批">
 <section class="df-todo"${human}><h2>${node.human ? caret : ''}要你做什么</h2><p>${esc(todoText(node, meta?.decisions?.length ?? 0))}</p><p class="df-todo-hint">选中正文里的文字就能写批注。</p></section>
-<section class="df-decision" aria-label="拍板事项"></section>
+<section class="df-decision" aria-label="拍板事项"${lastPicks(root, id)}></section>
 <section class="df-notes" aria-labelledby="df-notes-h"><h2 id="df-notes-h">批注 <small></small></h2><p class="df-hint">选中正文里的文字就能写批注。发送后交给正在等待的 Agent；没有 Agent 在等待时，留到它下次运行 tenon wait。</p><ol></ol></section>
 <section class="df-sign" aria-label="批准">${sign}<p class="df-msg" role="status"></p></section>
 ${approvalHistory(root, id)}
@@ -567,15 +630,31 @@ ${approvalHistory(root, id)}
 ${LAYOUT_SCRIPT}${BAR_SCRIPT}${FEEDBACK_SCRIPT}`;
 }
 
-/** 页面提交的选项序号 → 写进批准事件的结论；序号无效或数量对不上时拒绝 */
-function pickDecisions(root: string, id: string, answers: unknown): { question: string; answer: string }[] {
+/** 重新批准时页面要预选的上次结论：每个待拍板事项一项，{选项序号, 理由} 或 null；没有上次批准时为空 */
+function lastPicks(root: string, id: string): string {
+  const defs = loadChangeMeta(root, id)?.decisions ?? [];
+  const prev = readEvents(root, id).findLast((e) => e.type === 'approved');
+  if (!defs.length || prev?.type !== 'approved' || !prev.decisions?.length) return '';
+  const picks = defs.map((d) => {
+    const hit = prev.decisions!.find((p) => p.question === d.question);
+    const i = hit ? d.options.indexOf(hit.answer) : -1;
+    return i >= 0 ? { i, reason: hit!.reason ?? '' } : null;
+  });
+  return ` data-last="${esc(JSON.stringify(picks))}"`;
+}
+
+/** 页面提交的选项序号和理由 → 写进批准事件的结论；序号无效、数量对不上或理由太长时拒绝 */
+function pickDecisions(root: string, id: string, answers: unknown, reasons?: unknown): { question: string; answer: string; reason?: string }[] {
   const defs = loadChangeMeta(root, id)?.decisions ?? [];
   if (!defs.length) return [];
   if (!Array.isArray(answers) || answers.length !== defs.length) throw new DevflowError('待拍板事项与页面不一致，未批准', '刷新页面后重试');
+  if (reasons !== undefined && (!Array.isArray(reasons) || reasons.length !== defs.length || reasons.some((r) => typeof r !== 'string'))) throw new DevflowError('待拍板事项与页面不一致，未批准', '刷新页面后重试');
   return defs.map((d, i) => {
     const n = answers[i];
     if (!Number.isInteger(n) || n < 0 || n >= d.options.length) throw new DevflowError(`还没有选择：${d.question}`, '在页边栏选好后再批准');
-    return { question: d.question, answer: d.options[n] };
+    const reason = String((reasons as string[] | undefined)?.[i] ?? '').trim();
+    if ([...reason].length > 200) throw new DevflowError(`理由超过 200 字：${d.question}`, '精简后再批准');
+    return { question: d.question, answer: d.options[n], ...(reason ? { reason } : {}) };
   });
 }
 
@@ -584,7 +663,7 @@ function run(root: string, id: string, action: string, body: Record<string, unkn
     case 'approve': {
       // 页面上的哈希必须等于此刻的内容哈希：人看到的就是被批准的
       if (prepareApproval(root, id).hash !== body.hash) throw new DevflowError('页面已过期：打开页面后被审文件又有改动，未批准', '刷新页面，看过最新内容后再批准');
-      approve(root, id, String(body.hash), pickDecisions(root, id, body.answers));
+      approve(root, id, String(body.hash), pickDecisions(root, id, body.answers, body.reasons));
       return '已批准';
     }
     case 'archive': {

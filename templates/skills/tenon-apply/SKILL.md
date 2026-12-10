@@ -13,7 +13,7 @@ description: 用户已选择轻量或完整 Tenon 流程并要求实现或继续
 
 ## 步骤
 
-1. 运行 `tenon resume <id>` 查看进度与证据缺口；v1 也可用 status。输出里的"拍板：问题 → 结论"是用户对待定事项的决定，照此实现。
+1. 运行 `tenon resume <id>` 查看进度与证据缺口；v1 也可用 status。输出里的"拍板：问题 → 结论"是用户对待定事项的决定，照此实现；后面的"（理由：…）"是用户写的理由。结论与已批准的规范增量或验收条件冲突时（用户选了非推荐项，方案却按推荐项写），不要自行偏离：停下来告诉用户冲突在哪，用户同意后按他的结论改方案（`recommend` 改成该结论，改规范和验收），validate、render，请用户重新批准。
    - `approved`：运行 `tenon apply <id> --start` 记录开工。
    - `applying` / `needs_fix`：继续上次的工作。
    - `draft` / `rebase_required`：停下，告诉用户需要先（重新）审批，不要写代码。可以在后台运行 `tenon wait <id>` 等用户批准。

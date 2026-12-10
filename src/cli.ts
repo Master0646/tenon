@@ -28,7 +28,7 @@ import { join, resolve } from 'node:path';
 import { DevflowError, approvalCycle, changeDir, dfOf, doneTasks, implementedTasks, readEvents, withWorktreeLock, listChanges, repoRoot, requireChange, requireInit, reviewedFiles, type Issue } from './core.ts';
 import { init, newChange } from './init.ts';
 import { approve, decisionAnswers, deriveStatus, humanTodo, listArchived, prepareApproval, staleHours, staleText } from './status.ts';
-import { loadTasks, validateChange, validateProject } from './validate.ts';
+import { loadChangeMeta, loadTasks, validateChange, validateProject } from './validate.ts';
 
 const VERSION: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -186,7 +186,7 @@ async function dispatch(): Promise<number> {
       if (opts.json) console.log(JSON.stringify(result, null, 2));
       else {
         console.log(`${id}: ${state.status} — ${state.reason}`);
-        for (const d of decisions) console.log(`拍板：${d.question} → ${d.answer}${d.by === 'human' ? '' : '（用户未作答，按推荐项）'}`);
+        for (const d of decisions) console.log(`拍板：${d.question} → ${d.answer}${d.by === 'human' ? '' : '（用户未作答，按推荐项）'}${d.reason ? `（理由：${d.reason}）` : ''}`);
         for (const e of missing) console.log(`${e.acceptance}: ${e.status} ${e.reason ?? ''}`);
         if (unread) console.log(`未读批注：${unread} 条，运行 tenon wait ${id} 读取`);
         console.log(`下一步：${next}`);
@@ -369,6 +369,12 @@ async function dispatch(): Promise<number> {
       console.log(`内容哈希：${ev.hash}`);
       console.log('被审文件：');
       for (const f of reviewedFiles(root, id)) console.log(`  ${f}`);
+      // 终端没法选拍板项：先列出来，写明会按推荐项记录，要选别的去审查台
+      const asks = loadChangeMeta(root, id)?.decisions ?? [];
+      if (asks.length) {
+        console.log(`待拍板（${asks.length} 项，终端批准按推荐项记录；要选其他项，在审查台 tenon review 里选好后点「批准此版本」）：`);
+        asks.forEach((d, i) => console.log(`  ${i + 1}. ${d.question} → ${d.recommend}`));
+      }
       if (opts.hash !== undefined) {
         // 复制审查页上的命令就是确认：前缀一致即批准，不再问 y
         if (!/^[0-9a-f]{12,64}$/.test(opts.hash)) throw new DevflowError('--hash 至少需要 12 位十六进制', '从审查页复制完整的 tenon approve 命令');
@@ -381,7 +387,7 @@ async function dispatch(): Promise<number> {
         return 1;
       }
       approve(root, id, ev.hash);
-      console.log(`✓ 已批准 ${id}`);
+      console.log(`✓ 已批准 ${id}${asks.length ? `；${asks.length} 项拍板按推荐项记录` : ''}`);
       console.log(`下一步：在 Agent 里说"用 tenon-apply 实现变更 ${id}"`);
       return 0;
     }

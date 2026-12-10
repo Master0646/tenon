@@ -266,6 +266,17 @@ html{scroll-padding-top:calc(var(--bar-h) + var(--nav-h) + 20px)}
 .df-msg{font-size:13px}
 .df-msg:empty{display:none}
 .df-msg[data-tone=err]{color:var(--red-ink)}
+.df-ask-last{margin-left:.6em;font:500 12px/1.5 var(--sans);color:var(--ink-3)}
+.df-ask-why{display:grid;gap:4px;margin:8px 0 0;font-size:13px;color:var(--ink-3)}
+.df-ask-why[hidden]{display:none}
+.df-ask-why input{width:100%;box-sizing:border-box;padding:7px 10px;border:1px solid var(--rule);border-radius:2px;background:var(--slip);font:14px/1.5 var(--sans);color:var(--ink)}
+.df-ask-why input:focus-visible{outline:2px solid var(--ink);outline-offset:-1px}
+.df-ask-warn{display:grid;gap:8px;padding:10px 12px;border-left:3px solid var(--red);background:var(--red-bg)}
+.df-ask-warn[hidden]{display:none}
+.df-sign .df-ask-warn p{color:var(--ink);font-size:13.5px}
+.df-ask-warn p b{font-weight:700}
+.df-sign .df-ask-warn button{padding:9px 14px;border:1px solid var(--ink);background:var(--slip);color:var(--ink);font-size:14px}
+.df-sign .df-ask-warn button:hover{background:#efeee9}
 .df-seal{display:inline-flex;align-items:center;gap:10px;justify-self:start;padding:5px 12px;border:2px solid var(--red);color:var(--red);font:700 14px/1.4 var(--sans);letter-spacing:.18em}
 .df-seal small{font:500 12.5px/1.4 var(--sans);letter-spacing:0;color:var(--red-ink)}
 .df-approval-history{border-bottom:0}
@@ -280,6 +291,7 @@ html{scroll-padding-top:calc(var(--bar-h) + var(--nav-h) + 20px)}
 .df-approval-history ul{display:grid;gap:6px;margin:8px 0 0;padding:0;list-style:none}
 .df-approval-history li li{padding:0;border:0}
 .df-approval-history li li b{display:block;color:var(--ink);font-weight:600}
+.df-approval-history li li small{display:block;color:var(--ink-2)}
 .df-approval-history p{margin:6px 0 0}
 .df-leader{position:fixed;inset:0;z-index:45;display:none;width:100%;height:100%;pointer-events:none;overflow:visible}
 .df-leader[data-on]{display:block}
@@ -322,7 +334,7 @@ html[data-df-notes="0"] .df-todo-hint{display:block;margin-top:4px;font-size:13.
 /* 待拍板收成一行「问题 → 已选项」，点「改选」才展开选项，让方案要点进首屏 */
 .df-decision .am-ask:not([data-open]){padding:8px 0 6px}
 .df-decision .am-ask:not([data-open]) .am-ask-q{float:left;width:auto;margin:0 .5em 0 0;font-weight:500;color:var(--ink-2)}
-.df-decision .am-ask:not([data-open]) .am-ask-opt:not(:has(:checked)),.df-decision .am-ask:not([data-open]) .am-ask-opt input,.df-decision .am-ask:not([data-open]) .am-ask-tag{display:none}
+.df-decision .am-ask:not([data-open]) .am-ask-opt:not(:has(:checked)),.df-decision .am-ask:not([data-open]) .am-ask-opt input,.df-decision .am-ask:not([data-open]) .am-ask-tag,.df-decision .am-ask:not([data-open]) .df-ask-last,.df-decision .am-ask:not([data-open]) .df-ask-why{display:none}
 .df-decision .am-ask:not([data-open]) .am-ask-opt{display:inline-block;max-width:100%;margin:0;padding:0;border:0;background:none;box-shadow:none;font-weight:600}
 .df-decision .am-ask:not([data-open]) .am-ask-body{display:inline}
 .df-decision .am-ask:not([data-open]) .am-ask-opt::before{content:"→ ";font-weight:400;color:var(--ink-3)}
@@ -335,7 +347,7 @@ html[data-df-notes="0"] .df-todo-hint{display:block;margin-top:4px;font-size:13.
 @media(max-width:760px){.df-desk .am-doc-layout{padding:24px 20px 36px}
 .df-desk .am-head{padding:22px 20px 6px}
 .df-margin>*,.df-sign{padding-inline:20px}
-.df-stamp-cap{display:none}
+.df-stamp-cap{display:none}.df-ask-warn p span{display:none}
 .df-sign-ver{flex-direction:column;align-items:flex-start;gap:2px}}
 @media(prefers-reduced-motion:reduce){.df-notes li,.am-ask-opt{transition:none}}
 @media print{.df-bar,.df-toc,.df-margin,.df-note,.df-leader{display:none!important}

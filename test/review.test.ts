@@ -11,7 +11,7 @@ import { applyStart, taskDone } from '../src/exec.ts';
 import { buildDraft } from '../src/render.ts';
 import { reviewServer } from '../src/review.ts';
 import { decisionAnswers, deriveStatus } from '../src/status.ts';
-import { append, audit, commit, makeRepo, write, writeChange } from './fixture.ts';
+import { append, audit, cli, commit, makeRepo, write, writeChange } from './fixture.ts';
 
 const ID = 'role-access';
 const TOKEN = 'secret-token';
@@ -84,6 +84,37 @@ test('审查台批准：页面哈希过期被拒；未选项按序号校验；�
     assert.match(page, /df-approval-history[\s\S]*批准记录（1）[\s\S]*返回什么？[\s\S]*返回空列表/);
     assert.match(page, /批准人 tester/);
     assert.match((await post('approve', { hash, answers: [1] })).json.error, /不需要批准/);
+  } finally { server.close(); }
+});
+
+test('拍板：批准时记下理由；重新批准时页面带上次的结论；改选提示与「发给 Agent 改方案」在签章前；理由格式不对拒绝', async () => {
+  const dir = v2Repo();
+  const { server, origin, post } = await start(dir);
+  try {
+    const hash = buildDraft(dir, ID).hash;
+    assert.match((await post('approve', { hash, answers: [1], reasons: ['长'.repeat(201)] })).json.error, /理由超过 200 字：返回什么？/);
+    assert.match((await post('approve', { hash, answers: [1], reasons: [1] })).json.error, /与页面不一致/);
+    assert.match((await post('approve', { hash, answers: [1], reasons: [] })).json.error, /与页面不一致/);
+    assert.equal(readEvents(dir, ID).length, 0);
+    const fresh = await (await fetch(`${origin}/${TOKEN}/c/${ID}`)).text();
+    assert.doesNotMatch(fresh, /data-last=/); // 没批准过：按推荐项预选
+    assert.match(fresh, /<div class="df-ask-warn" hidden><p><\/p><button type="button" data-fb="decide">发给 Agent 改方案<\/button><\/div><div class="df-stamp">/);
+    assert.match(buildDraft(dir, ID).draft, /或在终端运行面板 E 里的批准命令（终端批准按推荐项记录）[\s\S]*- 终端：复制下面的命令运行。待拍板事项按推荐项记录，要选其他项请用审查台。/);
+
+    assert.deepEqual((await post('approve', { hash, answers: [1], reasons: ['  空列表对前端更友好  '] })).json, { ok: true, message: '已批准' });
+    assert.deepEqual(decisionAnswers(dir, ID), [{ question: '返回什么？', answer: '返回空列表', by: 'human', reason: '空列表对前端更友好' }]);
+    assert.match(buildDraft(dir, ID).draft, /- 返回什么？ → \*\*返回空列表\*\*（理由：空列表对前端更友好）/);
+    assert.match(cli(dir, 'resume', ID).stdout, /拍板：返回什么？ → 返回空列表（理由：空列表对前端更友好）/);
+
+    // 方案改了要重新批准：页面带上次的选项序号和理由，批准记录里能看到理由
+    append(dir, `.tenon/changes/${ID}/proposal.md`, '批准后又改了。\n');
+    const again = await (await fetch(`${origin}/${TOKEN}/c/${ID}`)).text();
+    assert.match(again, /data-last="\[\{&#34;i&#34;:1,&#34;reason&#34;:&#34;空列表对前端更友好&#34;\}\]"/);
+    assert.match(again, /<b>返回空列表<\/b><small>理由：空列表对前端更友好<\/small>/);
+    // 没填理由就不写 reason；旧页面不提交 reasons 也照常批准
+    await post('approve', { hash: buildDraft(dir, ID).hash, answers: [0], reasons: [''] });
+    const last = readEvents(dir, ID).findLast((e) => e.type === 'approved');
+    assert.deepEqual(last?.type === 'approved' && last.decisions, [{ question: '返回什么？', answer: '返回 403' }]);
   } finally { server.close(); }
 });
 
