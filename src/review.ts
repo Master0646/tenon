@@ -214,7 +214,13 @@ const LAYOUT_SCRIPT = `<script>
     const box = document.createElement('input');
     box.type = 'text';
     box.maxLength = 200;
-    box.value = (prev && prev.reason) || '';
+    box.setAttribute('aria-label', '理由');
+    // 写了一半的理由存在本地：刷新、发给 Agent 后回来不丢；批准成功后清掉
+    const whyKey = 'df-why:' + location.pathname + ':' + k;
+    let saved = null;
+    try { saved = localStorage.getItem(whyKey); } catch { /* 没有 localStorage：不保存 */ }
+    box.value = saved !== null ? saved : (prev && prev.reason) || '';
+    box.addEventListener('input', () => { try { localStorage.setItem(whyKey, box.value); } catch { /* 同上 */ } });
     why.append(cap, box);
     ask.append(why);
     ask.addEventListener('change', review);
@@ -322,19 +328,44 @@ const BAR_SCRIPT = `<script>
       if (j.v !== bar.dataset.v) { tip.hidden = false; clearInterval(timer); }
     } catch { /* 审查台停了：不提示 */ }
   }, 5000);
+  // 确认批准之前又改了拍板或理由：按钮复原，重新核对
+  const disarm = (e) => {
+    const b = document.querySelector('[data-df="approve"][data-armed]');
+    if (!b || !(e.target.closest && e.target.closest('.df-decision'))) return;
+    delete b.dataset.armed;
+    b.textContent = b.dataset.label || '批准此版本';
+    say('');
+  };
+  document.addEventListener('change', disarm);
+  document.addEventListener('input', disarm);
   document.addEventListener('click', (e) => {
     const b = e.target.closest && e.target.closest('[data-df]');
     if (!b) return;
     const a = b.dataset.df;
     if (a === 'approve' && Number(document.documentElement.dataset.dfNotes || 0) > 0) return say('还有没发送的批注：先发送或删除，再批准', true);
-    // 待拍板事项按顺序提交选中项的序号（没选的用推荐项）和理由
+    // 待拍板事项按顺序提交选中项的序号（没选的用推荐项）和理由。
+    // 有待拍板事项时点两次：第一次在消息栏写出将记录的结论和理由，人核对后再点一次才批准
     if (a === 'approve') {
       const asks = [...document.querySelectorAll('.df-decision fieldset.am-ask')];
-      post('approve', { hash: b.dataset.hash, answers: asks.map((f) => {
+      const picks = asks.map((f) => {
         const inputs = [...f.querySelectorAll('.am-ask-opt input')];
         const i = inputs.findIndex((x) => x.checked);
         return i >= 0 ? i : inputs.findIndex((x) => x.hasAttribute('data-suggested'));
-      }), reasons: asks.map((f) => { const x = f.querySelector('.df-ask-why input'); return x ? x.value.trim() : ''; }) });
+      });
+      const reasons = asks.map((f) => { const x = f.querySelector('.df-ask-why input'); return x ? x.value.trim() : ''; });
+      if (asks.length && !b.dataset.armed) {
+        const label = (f, i) => {
+          const l = f.querySelectorAll('.am-ask-opt .am-ask-label')[i];
+          return l ? [...l.childNodes].filter((n) => !(n.classList && n.classList.contains('df-ask-last'))).map((n) => n.textContent).join('').trim() : '';
+        };
+        const lines = asks.map((f, k) => f.querySelector('.am-ask-q').textContent.trim() + ' → ' + label(f, picks[k]) + (reasons[k] ? '（理由：' + reasons[k] + '）' : '（未写理由）'));
+        b.dataset.armed = '1';
+        b.dataset.label = b.textContent;
+        b.textContent = '确认批准';
+        return say('将记录：' + lines.join('；') + '。核对无误再点一次「确认批准」；要改就直接改选，按钮会复原');
+      }
+      const clear = () => { asks.forEach((f, k) => { try { localStorage.removeItem('df-why:' + location.pathname + ':' + k); } catch { /* 没有 localStorage */ } }); reload(); };
+      post('approve', { hash: b.dataset.hash, answers: picks, reasons }, clear);
     }
     // 不用浏览器原生确认框：内嵌浏览器会屏蔽它，点了没有反应。改为同一个按钮点两次
     if (a === 'archive') {

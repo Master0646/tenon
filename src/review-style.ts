@@ -334,7 +334,9 @@ html[data-df-notes="0"] .df-todo-hint{display:block;margin-top:4px;font-size:13.
 /* 待拍板收成一行「问题 → 已选项」，点「改选」才展开选项，让方案要点进首屏 */
 .df-decision .am-ask:not([data-open]){padding:8px 0 6px}
 .df-decision .am-ask:not([data-open]) .am-ask-q{float:left;width:auto;margin:0 .5em 0 0;font-weight:500;color:var(--ink-2)}
-.df-decision .am-ask:not([data-open]) .am-ask-opt:not(:has(:checked)),.df-decision .am-ask:not([data-open]) .am-ask-opt input,.df-decision .am-ask:not([data-open]) .am-ask-tag,.df-decision .am-ask:not([data-open]) .df-ask-last,.df-decision .am-ask:not([data-open]) .df-ask-why{display:none}
+.df-decision .am-ask:not([data-open]) .am-ask-opt:not(:has(:checked)),.df-decision .am-ask:not([data-open]) .am-ask-opt input,.df-decision .am-ask:not([data-open]) .am-ask-tag,.df-decision .am-ask:not([data-open]) .df-ask-last{display:none}
+/* 收成一行时，选了非推荐项（或已写理由）仍露出理由框：不点「改选」也能写，理由不会因为看不见而漏掉 */
+.df-decision .am-ask:not([data-open]) .df-ask-why{clear:both;padding-top:6px}
 .df-decision .am-ask:not([data-open]) .am-ask-opt{display:inline-block;max-width:100%;margin:0;padding:0;border:0;background:none;box-shadow:none;font-weight:600}
 .df-decision .am-ask:not([data-open]) .am-ask-body{display:inline}
 .df-decision .am-ask:not([data-open]) .am-ask-opt::before{content:"→ ";font-weight:400;color:var(--ink-3)}
