@@ -63,12 +63,13 @@ test('AC2 工作树哈希与改动前的算法相同，且不往 .git 写对象�
 const hook = (command: unknown, tool_name = 'Bash') => guard(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input: { command } }));
 const denied = (out: string) => out !== '' && JSON.parse(out).hookSpecificOutput.permissionDecision === 'deny';
 
-test('AC3 guard 拒绝换写法的人专属命令和改 specs、events.jsonl 的补丁，放行其他', () => {
+test('AC3 guard 拒绝换写法的人专属命令和改 specs、events.jsonl 的补丁，放行其他（含复核通过后由 Agent 执行的 archive）', () => {
   for (const c of [
-    'tenon approve x', 'npx tenon approve x', '/opt/homebrew/bin/tenon archive x', 'node dist/cli.js approve x',
-    'cd a && tenon approve x 2>&1', 'tenon review', 'pnpm exec tenon archive x',
+    'tenon approve x', 'npx tenon approve x', '/opt/homebrew/bin/tenon approve x', 'node dist/cli.js approve x',
+    'cd a && tenon approve x 2>&1', 'tenon review', 'pnpm exec tenon review x',
     'bash -lc "tenon approve x"', 'FOO=1 tenon approve x --hash abc',
   ]) assert.equal(denied(hook(c)), true, c);
+  for (const c of ['tenon archive x', 'npx tenon archive x', 'tenon audit x --file a.json']) assert.equal(denied(hook(c)), false, c);
   assert.equal(denied(hook(['bash', '-lc', 'tenon approve x'])), true, '参数数组形式');
   assert.match(JSON.parse(hook('npx tenon approve x')).hookSpecificOutput.permissionDecisionReason, /只能由人在自己的终端运行/);
 
@@ -114,20 +115,23 @@ test('AC4 为 Codex 登记钩子：保留已有钩子、不重复登记、文件
   assert.match(w.warnings.join(), /hooks\.json 不是合法的 JSON 对象.*tenon guard/);
 });
 
-test('AC5 人专属命令检测到 Agent 环境变量时拒绝并说明原因', () => {
+test('AC5 人专属命令（approve、review）检测到 Agent 环境变量时拒绝并说明原因；archive 不再是人专属', () => {
   const dir = makeRepo();
   writeChange(dir, ID);
   const clean = HUMAN_ENV;
   const run = (env: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env, encoding: 'utf8', input: '' });
 
   for (const k of ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID']) {
-    for (const args of [['approve', ID], ['archive', ID], ['review']]) {
+    for (const args of [['approve', ID], ['review']]) {
       const r = run({ ...clean, [k]: '1' }, ...args);
       assert.equal(r.status, 1, args.join(' '));
       assert.match(r.stderr, new RegExp(`只能由人在交互终端中运行（检测到 Agent 环境变量 ${k}）`));
       assert.match(r.stderr, /请在你自己的终端里执行/);
     }
   }
+  const archived = run({ ...clean, CLAUDECODE: '1' }, 'archive', ID);
+  assert.equal(archived.status, 1);
+  assert.match(archived.stderr, /当前状态为 draft，不能归档/); // 被状态拦住，而不是被"只能由人"拦住
   // 没有这些变量时仍按交互终端判断，不提环境变量
   const plain = run(clean, 'approve', ID);
   assert.match(plain.stderr, /只能由人在交互终端中运行/);
@@ -144,7 +148,7 @@ const templates = ['entry.md', ...readdirSync(join(TPL, 'skills')).map((s) => `s
 
 test('AC6 提到后台运行 tenon wait 的技能和入口说明都给出前台等待的做法', () => {
   const waiting = templates.filter((f) => /后台运行 `tenon wait/.test(read(TPL, f)));
-  assert.deepEqual(waiting.sort(), ['entry.md', 'skills/tenon-apply/SKILL.md', 'skills/tenon-archive/SKILL.md', 'skills/tenon-propose/SKILL.md']);
+  assert.deepEqual(waiting.sort(), ['entry.md', 'skills/tenon-apply/SKILL.md', 'skills/tenon-propose/SKILL.md']);
   for (const f of waiting) assert.match(read(TPL, f), /前台运行 `tenon wait <id> --timeout 300`.*超时就结束本轮/, f);
 });
 

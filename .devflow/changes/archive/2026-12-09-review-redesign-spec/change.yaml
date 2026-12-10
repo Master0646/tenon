@@ -1,0 +1,25 @@
+schema_version: 1
+title: 审查台改版为校样纸加页边栏，规范随之更新
+affected_paths:
+  - src/review-style.ts
+  - src/review.ts
+  - src/render.ts
+  - test/review-page-layout.test.ts
+  - test/workbench-progress.test.ts
+  - test/review.test.ts
+  - test/feedback.test.ts
+  - README.md
+  - docs/使用手册.md
+  - docs/使用手册.html
+summary:
+  - 变更页左边是方案正文，右边页边栏依次放要你做什么、待拍板、未发送批注和批准签章，滚到哪里批准按钮都看得到
+  - 窄于 1100 像素时排成一列，待拍板收成一行「问题 → 已选项」，批准栏吸在窗口底部
+  - 顶栏只放导航和 Agent 等待状态；操作栏固定在顶部这条规范删除，改为「批准区一直可见」
+  - 选中文字直接弹出批注框，允许跨面板选取；悬停批注卡片时原文加深，宽窗口画一条引线到原文那一行
+  - 页内导航吸在顶栏下，与上次批准相同的面板用标记表示
+  - 首页把轮到你的变更排在最前；离线页加顶栏，并写明离线时怎么批准
+  - 时间按本机时区显示到分钟
+decisions:
+  - question: 页内导航里「与上次批准相同」怎么显示？
+    options: [绿点，悬停显示全文, 导航项旁直接写「未改」]
+    recommend: 绿点，悬停显示全文

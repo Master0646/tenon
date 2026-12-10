@@ -27,6 +27,7 @@ test('AC1 tenon session 输出阶段、技能、标题、分组、首条消息�
     intake: ['tenon-intake', 'claude-opus-5-5', 'medium', 'gpt-6.1-sol', 'medium'],
     propose: ['tenon-propose', 'claude-opus-5-5', 'high', 'gpt-6.1-sol', 'high'],
     apply: ['tenon-apply', 'claude-sonnet-5-5', 'medium', 'gpt-6.1-sol', 'medium'],
+    audit: ['tenon-audit', 'claude-opus-5-5', 'medium', 'gpt-6-astra', 'medium'],
     scan: ['tenon-scan', 'claude-sonnet-5-5', 'medium', 'gpt-6.1-sol', 'medium'],
     rescue: ['tenon-apply', 'claude-opus-5-5', 'high', 'gpt-6-astra', 'high'],
   };
@@ -34,6 +35,9 @@ test('AC1 tenon session 输出阶段、技能、标题、分组、首条消息�
     const s = session(dir, stage, ...(stage === 'scan' ? [] : [stage === 'intake' || stage === 'propose' ? REQ : ID]));
     assert.deepEqual([s.stage, s.skill, s.claude, s.codex], [stage, skill, { model: cm, effort: ce }, { model: xm, effort: xe }], stage);
   }
+  // 复核默认用与实现不同的模型，首条消息指向 tenon-audit
+  assert.match(session(dir, 'audit', ID).prompt, new RegExp(`^用 tenon-audit 独立复核变更 ${ID}$`));
+  assert.equal(session(dir, 'audit', ID).title, `${ID} · 复核`);
   // 文本输出给人和没有 JSON 解析能力的 Agent 看
   assert.match(cli(dir, 'session', 'apply', ID).stdout, /Claude：claude-sonnet-5-5，档位 medium\nCodex：gpt-6\.1-sol，档位 medium/);
 });

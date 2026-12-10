@@ -2,7 +2,6 @@
   "permissions": {
     "deny": [
       "Bash(devflow approve *)",
-      "Bash(devflow archive *)",
       "Edit(/.devflow/specs/**)",
       "Write(/.devflow/specs/**)",
       "Edit(/.devflow/changes/**/events.jsonl)",
@@ -11,7 +10,6 @@
       "Bash(devflow review)",
       "Bash(devflow review *)",
       "Bash(tenon approve *)",
-      "Bash(tenon archive *)",
       "Bash(tenon evidence confirm *)",
       "Bash(tenon review)",
       "Bash(tenon review *)",

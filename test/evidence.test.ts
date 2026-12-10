@@ -44,6 +44,16 @@ test('evidence: recorded automatic and manual evidence satisfy every condition w
   assert.deepEqual(evidenceIssues(root, ID), []);
 });
 
+test('evidence: 修 bug 的自动证据可带 fails_without_fix（撤掉修复后失败的那一行），出现在依据里；多行拒绝；补上它不会被当成重复记录', () => {
+  const root = ready();
+  recordEvidence(root, ID, automatic);
+  assert.throws(() => recordEvidence(root, ID, { ...automatic, fails_without_fix: 'a\nb' }), /fails_without_fix 只能是一行/);
+  const red = 'AccessTest > rejects USER FAILED: expected 403 but was 200';
+  const ev = recordEvidence(root, ID, { ...automatic, fails_without_fix: red });
+  assert.equal(ev.fails_without_fix, red);
+  assert.match(evidenceMatrix(root, ID)[0].basis ?? '', new RegExp(`撤掉修复时失败「${red}」`));
+});
+
 test('evidence: re-recording identical content is idempotent', () => {
   const root = ready();
   const first = recordEvidence(root, ID, manual);
@@ -92,7 +102,8 @@ test('evidence: approval revision keeps evidence only while the acceptance condi
   taskDone(root, ID, 'T1');
   append(root, `.tenon/changes/${ID}/proposal.md`, 'Revised again.\n');
   reapprove();
-  assert.equal(deriveStatus(root, ID).status, 'ready_to_archive');
+  // 任务与证据都沿用，只差本轮的独立复核
+  assert.deepEqual([deriveStatus(root, ID).status, deriveStatus(root, ID).stage], ['applying', 'audit']);
 
   // 改了一条验收条件：只有那一条的证据作废
   const tasks = `.tenon/changes/${ID}/tasks.yaml`;

@@ -97,7 +97,7 @@ export function recordEvidence(root: string, id: string, input: unknown): Record
   const cycle = active(root, id);
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new DevflowError('证据输入必须是 JSON 对象');
   const value = input as Record<string, unknown>;
-  const allowed = new Set(['task', 'acceptance', 'kind', 'summary', 'check', 'test', 'assertion', 'log_quote', 'procedure', 'expected', 'observed', 'artifacts']);
+  const allowed = new Set(['task', 'acceptance', 'kind', 'summary', 'check', 'test', 'assertion', 'log_quote', 'fails_without_fix', 'procedure', 'expected', 'observed', 'artifacts']);
   for (const key of Object.keys(value)) if (!allowed.has(key)) throw new DevflowError(`未知证据字段：${key}`);
   const task = text(value.task, 'task', 128);
   const acceptance = text(value.acceptance, 'acceptance', 128);
@@ -123,6 +123,12 @@ export function recordEvidence(root: string, id: string, input: unknown): Record
       if (quote.includes('\n')) throw new DevflowError('log_quote 只能是一行');
       event.log_quote = quote;
     }
+    // 修 bug 时：临时撤掉修复后这条测试失败的输出，证明测试能抓住原来的错误
+    if (value.fails_without_fix !== undefined) {
+      const failed = text(value.fails_without_fix, 'fails_without_fix', 300);
+      if (failed.includes('\n')) throw new DevflowError('fails_without_fix 只能是一行');
+      event.fails_without_fix = failed;
+    }
   } else {
     event.procedure = text(value.procedure, 'procedure');
     event.expected = text(value.expected, 'expected');
@@ -146,6 +152,8 @@ export function recordEvidence(root: string, id: string, input: unknown): Record
     artifacts: artifactSources.sort((a, b) => a.path.localeCompare(b.path)),
     scope_version: event.scope_version ?? null, scope_hash: event.scope_hash ?? null, scope_policy_hash: event.scope_policy_hash ?? null,
     scope_paths: event.scope_paths ?? null,
+    // 只在有时计入：旧证据的指纹保持不变
+    ...(event.fails_without_fix ? { fails_without_fix: event.fails_without_fix } : {}),
   }));
   const current = readEvents(root, id).findLast((e) => e.type === 'evidence-recorded' && e.task === task && e.acceptance === acceptance);
   if (current?.type === 'evidence-recorded' && current.worktree_hash === currentHash && current.condition_hash === event.condition_hash && current.content_hash === event.content_hash && !artifactProblem(root, current)) {
@@ -195,7 +203,7 @@ export function evidenceMatrix(root: string, id: string): EvidenceRow[] {
     row.worktree_hash = event.worktree_hash;
     if (event.kind === 'automated' && event.log_quote) row.log_check = '归档时核对';
     row.basis = event.kind === 'automated'
-      ? `自动：${event.test ?? ''}${event.log_quote ? `；日志「${event.log_quote}」归档时核对` : ''}`
+      ? `自动：${event.test ?? ''}${event.log_quote ? `；日志「${event.log_quote}」归档时核对` : ''}${event.fails_without_fix ? `；撤掉修复时失败「${event.fails_without_fix}」` : ''}`
       : `人工：${event.observed ?? ''}`;
     // 旧批准下的证据：验收条件（含检查命令）没变就沿用。代码改动不让证据失效，只标出来给人在归档时复核
     if (event.approval_id !== cycle.approval_id && event.condition_hash !== conditionHash(root, condition)) return { ...row, status: 'stale', reason: '验收条件已变化，需要重新记录' };

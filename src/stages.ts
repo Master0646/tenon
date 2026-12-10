@@ -5,21 +5,23 @@ import { parse } from 'yaml';
 import { AGENTS, type Agent } from './agents.ts';
 import { changeRequirements, dfOf, DevflowError, REQUIREMENT_DIR, requireChange, requirementsRel } from './core.ts';
 
-export const STAGES = ['intake', 'propose', 'apply', 'scan', 'rescue'] as const;
+export const STAGES = ['intake', 'propose', 'apply', 'audit', 'scan', 'rescue'] as const;
 export type Stage = (typeof STAGES)[number];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export interface ModelChoice { model: string; effort: string }
 export type StageModels = Record<Agent, Record<Stage, ModelChoice>>;
 
-const LABEL: Record<Stage, string> = { intake: '需求转换', propose: '提方案', apply: '实现', scan: '扫描', rescue: '救援' };
-const SKILL: Record<Stage, string> = { intake: 'tenon-intake', propose: 'tenon-propose', apply: 'tenon-apply', scan: 'tenon-scan', rescue: 'tenon-apply' };
+const LABEL: Record<Stage, string> = { intake: '需求转换', propose: '提方案', apply: '实现', audit: '复核', scan: '扫描', rescue: '救援' };
+const SKILL: Record<Stage, string> = { intake: 'tenon-intake', propose: 'tenon-propose', apply: 'tenon-apply', audit: 'tenon-audit', scan: 'tenon-scan', rescue: 'tenon-apply' };
 
 // 换模型只能靠开新会话（会话中途换会让提示词缓存失效），所以按阶段定，不按技能定
+// 复核默认用与实现不同的模型：同一个模型容易带着同样的错误假设
 export const DEFAULT_MODELS: StageModels = {
   claude: {
     intake: { model: 'claude-opus-5-5', effort: 'medium' },
     propose: { model: 'claude-opus-5-5', effort: 'high' },
     apply: { model: 'claude-sonnet-5-5', effort: 'medium' },
+    audit: { model: 'claude-opus-5-5', effort: 'medium' },
     scan: { model: 'claude-sonnet-5-5', effort: 'medium' },
     rescue: { model: 'claude-opus-5-5', effort: 'high' },
   },
@@ -27,6 +29,7 @@ export const DEFAULT_MODELS: StageModels = {
     intake: { model: 'gpt-6.1-sol', effort: 'medium' },
     propose: { model: 'gpt-6.1-sol', effort: 'high' },
     apply: { model: 'gpt-6.1-sol', effort: 'medium' },
+    audit: { model: 'gpt-6-astra', effort: 'medium' },
     scan: { model: 'gpt-6.1-sol', effort: 'medium' },
     rescue: { model: 'gpt-6-astra', effort: 'high' },
   },
@@ -79,14 +82,14 @@ export function stageSession(root: string, stage: string | undefined, target: st
   let prompt = '用 tenon-scan 更新知识页';
   if (s === 'scan') {
     if (target) throw new DevflowError('scan 不带目标', USAGE);
-  } else if (s === 'apply' || s === 'rescue') {
+  } else if (s === 'apply' || s === 'audit' || s === 'rescue') {
     let id: string;
     try { id = requireChange(root, target); } catch (e) { throw new DevflowError((e as Error).message, `${USAGE}；${s} 的目标是已有的变更 ID`); }
     // 分组按需求：关联了需求文档就用需求目录名，否则用变更 ID
     const req = changeRequirements(root, id)[0];
     group = req ? basename(dirname(req)) : id;
-    prompt = s === 'apply'
-      ? `用 tenon-apply 实现变更 ${id}`
+    prompt = s === 'apply' ? `用 tenon-apply 实现变更 ${id}`
+      : s === 'audit' ? `用 tenon-audit 独立复核变更 ${id}`
       : `变更 ${id} 连续验证不通过。用 tenon-apply 接手：先运行 tenon resume ${id}，再读变更目录里 execution.md 记下的已试做法`;
   } else {
     if (!target || !REQUIREMENT_DIR.test(target)) throw new DevflowError(`目标不合法：${target ?? '（空）'}`, `${USAGE}；${s} 的目标只用小写字母、数字、. 和 -`);

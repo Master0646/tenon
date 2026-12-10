@@ -8,7 +8,7 @@ import { check } from '../src/check.ts';
 import { doctor } from '../src/doctor.ts';
 import { buildDraft } from '../src/render.ts';
 import { deriveStatus } from '../src/status.ts';
-import { CLI, HUMAN_ENV, cli, makeRepo, write, writeChange } from './fixture.ts';
+import { CLI, HUMAN_ENV, audit, cli, makeRepo, write, writeChange } from './fixture.ts';
 
 const ID = 'role-access';
 const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -149,7 +149,7 @@ test('CLI usage records stable failure reasons and produces a reviewable candida
   assert.ok(row.reason_code);
 });
 
-test('status 行尾标出轮到谁：待你批准、Agent 进行中、待你验收归档；人工证据不单独待确认；--json 带 todo', async () => {
+test('status 行尾标出轮到谁：只有批准轮到人；复核、归档都是 Agent 进行中；人工证据不单独待确认；--json 带 todo', async () => {
   const { humanTodo } = await import('../src/status.ts');
   const { applyStart, taskDone } = await import('../src/exec.ts');
   const { recordEvidence } = await import('../src/evidence.ts');
@@ -178,6 +178,10 @@ test('status 行尾标出轮到谁：待你批准、Agent 进行中、待你验�
   assert.equal(todo(), null);
   assert.match(line()[0], /  ← Agent 进行中$/);
   taskDone(dir, ID, 'T1');
-  assert.equal(todo(), '待你验收归档');
-  assert.match(line()[0], /  ← 待你验收归档$/);
+  assert.equal(todo(), null);
+  assert.match(line()[0], /等待独立复核  ← Agent 进行中$/);
+  audit(dir, ID);
+  assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
+  assert.equal(todo(), null);
+  assert.match(line()[0], /  ← Agent 进行中$/);
 });

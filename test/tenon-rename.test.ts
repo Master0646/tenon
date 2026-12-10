@@ -10,7 +10,7 @@ import { archive } from '../src/archive.ts';
 import { applyStart, taskDone } from '../src/exec.ts';
 import { hookFile, init } from '../src/init.ts';
 import { approve } from '../src/status.ts';
-import { cli, commit, g, write } from './fixture.ts';
+import { audit, cli, commit, g, write } from './fixture.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -75,6 +75,7 @@ test('AC2 新项目创建 .tenon/；只有 .devflow/ 的旧项目照常读取批
   approve(old, 'old-b');
   applyStart(old, 'old-b');
   taskDone(old, 'old-b', 'T1');
+  audit(old, 'old-b');
   archive(old, 'old-b');
 
   const status = JSON.parse(cli(old, 'status', '--all', '--json').stdout);
@@ -126,12 +127,12 @@ test('AC3 生成的技能、入口说明与规则使用 Tenon 名称；旧版生
   installAgents(dir, ['claude', 'codex']);
 
   const skills = readdirSync(join(dir, '.claude/skills')).sort();
-  assert.deepEqual(skills, ['devflow-mine', 'tenon-apply', 'tenon-archive', 'tenon-ask', 'tenon-intake', 'tenon-propose', 'tenon-scan']);
-  assert.deepEqual(readdirSync(join(dir, '.agents/skills')).sort(), ['tenon-apply', 'tenon-archive', 'tenon-ask', 'tenon-intake', 'tenon-propose', 'tenon-scan']);
+  assert.deepEqual(skills, ['devflow-mine', 'tenon-apply', 'tenon-archive', 'tenon-ask', 'tenon-audit', 'tenon-intake', 'tenon-propose', 'tenon-scan']);
+  assert.deepEqual(readdirSync(join(dir, '.agents/skills')).sort(), ['tenon-apply', 'tenon-archive', 'tenon-ask', 'tenon-audit', 'tenon-intake', 'tenon-propose', 'tenon-scan']);
   assert.deepEqual(readdirSync(join(dir, '.codex/rules')), ['tenon.rules']);
 
   for (const f of [
-    ...['apply', 'archive', 'ask', 'propose', 'scan'].map((s) => `.claude/skills/tenon-${s}/SKILL.md`),
+    ...['apply', 'archive', 'ask', 'audit', 'propose', 'scan'].map((s) => `.claude/skills/tenon-${s}/SKILL.md`),
     '.codex/rules/tenon.rules',
   ]) {
     const text = readFileSync(join(dir, f), 'utf8');

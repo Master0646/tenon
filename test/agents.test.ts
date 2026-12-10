@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { CLAUDE_DENY, detectAgents, installAgents, parseAgents, upsertBlock } from '../src/agents.ts';
+import { CLAUDE_DENY, agentDrift, detectAgents, installAgents, parseAgents, upsertBlock } from '../src/agents.ts';
 import { cli, makeRepo, write } from './fixture.ts';
 
 const read = (dir: string, rel: string) => readFileSync(join(dir, rel), 'utf8');
@@ -18,9 +18,10 @@ test('upsertBlock：追加、原位替换、保留段外内容', () => {
   assert.equal(twice.match(/tenon:begin/g)?.length, 1);
 });
 
-test('installAgents：两种 Agent 的技能、入口片段、禁止规则；重复运行幂等', () => {
+test('installAgents：两种 Agent 的技能、入口片段、禁止规则；重复运行幂等；撤掉旧版本禁止 archive 的规则', () => {
   const dir = makeRepo();
-  write(dir, '.claude/settings.json', JSON.stringify({ permissions: { allow: ['Bash(ls *)'], deny: ['Bash(rm *)'] } }));
+  write(dir, '.claude/settings.json', JSON.stringify({ permissions: { allow: ['Bash(ls *)'], deny: ['Bash(rm *)', 'Bash(tenon archive *)'] } }));
+  assert.deepEqual(agentDrift(dir, 'claude').includes('.claude/settings.json'), true);
   write(dir, 'AGENTS.md', '# 已有内容\n');
   installAgents(dir, ['claude', 'codex']);
   installAgents(dir, ['claude', 'codex']);
@@ -38,6 +39,9 @@ test('installAgents：两种 Agent 的技能、入口片段、禁止规则；重
   const s = JSON.parse(read(dir, '.claude/settings.json'));
   assert.deepEqual(s.permissions.allow, ['Bash(ls *)']);
   assert.deepEqual(s.permissions.deny, ['Bash(rm *)', ...CLAUDE_DENY]);
+  assert.ok(!CLAUDE_DENY.some((r) => r.includes('archive')));
+  assert.deepEqual(agentDrift(dir, 'claude'), []);
+  assert.doesNotMatch(read(dir, '.codex/rules/tenon.rules'), /"archive"\]/);
   assert.match(read(dir, '.codex/rules/tenon.rules'), /forbidden/);
   // evidence confirm 已删除，不再生成它的禁止规则
   for (const f of ['.claude/settings.json', '.codex/rules/tenon.rules']) assert.doesNotMatch(read(dir, f), /evidence.*confirm/, f);
@@ -71,6 +75,14 @@ test('init 与 update：先选择任务模式，完整 Tenon 才进入阶段流�
       assert.doesNotMatch(entry, /简短方案/);
       assert.match(entry, /阶段与会话。只用于完整 Tenon：默认在当前会话接着做下一阶段/);
       assert.match(entry, /跨阶段交接消息带上已选模式与变更 ID/);
+      // 第 3 条：实现者以外的子代理独立复核；复核通过后 Agent 自己归档，人只批准和提交
+      assert.match(entry, /批准只能由人来做/);
+      assert.match(entry, /验收与归档不等人：任务做完后，由实现者以外的子代理用 `tenon-audit` 独立复核；复核通过后用 `tenon-archive` 更新知识页，再自己运行 `tenon archive <id>`/);
+      assert.match(entry, /归档后请用户一次提交全部改动，不要代为提交/);
+      // 第 2、5 条：像用户一样操作；修 bug 先确认撤掉修复后测试失败
+      assert.match(entry, /验证（三种模式都适用）：能像用户一样操作的就实际操作一遍.*pages\/features\.md/);
+      assert.match(entry, /修 bug 时，先确认回归测试在临时撤掉修复后会失败，再确认修复后通过/);
+      assert.match(entry, /阶段：`intake`、`propose`、`apply`、`audit`、`scan`、`rescue`/);
     }
     for (const base of ['.agents/skills', '.claude/skills']) {
       for (const skill of ['tenon-propose', 'tenon-apply']) {

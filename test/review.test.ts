@@ -11,7 +11,7 @@ import { applyStart, taskDone } from '../src/exec.ts';
 import { buildDraft } from '../src/render.ts';
 import { reviewServer } from '../src/review.ts';
 import { decisionAnswers, deriveStatus } from '../src/status.ts';
-import { append, commit, makeRepo, write, writeChange } from './fixture.ts';
+import { append, audit, commit, makeRepo, write, writeChange } from './fixture.ts';
 
 const ID = 'role-access';
 const TOKEN = 'secret-token';
@@ -82,12 +82,12 @@ test('审查台批准：页面哈希过期被拒；未选项按序号校验；�
     assert.match(buildDraft(dir, ID).draft, /### 已拍板（1 项）\n\n- 返回什么？ → \*\*返回空列表\*\*/);
     const page = await (await fetch(`${origin}/${TOKEN}/c/${ID}`)).text();
     assert.match(page, /df-approval-history[\s\S]*批准记录（1）[\s\S]*返回什么？[\s\S]*返回空列表/);
-    assert.match(page, /批准人：tester/);
+    assert.match(page, /批准人 tester/);
     assert.match((await post('approve', { hash, answers: [1] })).json.error, /不需要批准/);
   } finally { server.close(); }
 });
 
-test('审查台：人工证据不单独确认，任务完成后一键验收归档', async () => {
+test('审查台：人工证据不单独确认，复核通过后人也可以一键归档', async () => {
   const dir = v2Repo();
   const { server, origin, post } = await start(dir);
   try {
@@ -104,6 +104,7 @@ test('审查台：人工证据不单独确认，任务完成后一键验收归�
     assert.doesNotMatch(waiting, /<button type="button" data-df="(approve|open|archive)"/);
     assert.doesNotMatch(waiting, /确认人工证据/);
     taskDone(dir, ID, 'T1');
+    audit(dir, ID);
     assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
     const ready = await (await fetch(`${origin}/${TOKEN}/c/${ID}`)).text();
     assert.match(ready, /data-df="archive">验收并归档</);
@@ -114,9 +115,10 @@ test('审查台：人工证据不单独确认，任务完成后一键验收归�
   } finally { server.close(); }
 });
 
-test('审查页首屏说明验收归档；矩阵在没有证据时也显示，并标出记录后代码改动；审查台归档时检查不通过就不归档', async () => {
+test('审查页首屏说明由 Agent 归档；矩阵在没有证据时也显示，并标出记录后代码改动；审查台归档时检查不通过就不归档', async () => {
   const dir = v2Repo();
   write(dir, '.tenon/project.yaml', 'schema_version: 1\nverify:\n  - name: unit\n    run: test ! -f fail.flag\nexclude: []\nenforce: warn\n');
+  append(dir, '.gitignore', 'fail.flag\n'); // 让开关文件不算代码改动，复核结论不失效
   commit(dir, 'check', true);
   const { server, post } = await start(dir);
   try {
@@ -125,9 +127,12 @@ test('审查页首屏说明验收归档；矩阵在没有证据时也显示，�
     assert.match(buildDraft(dir, ID).draft, /## 验收矩阵\n证据齐全 0\/2。[\s\S]*\| T1 \/ AC1 已检查管理员页面 \| 缺证据 \|/);
     for (const acceptance of ['AC1', 'AC2']) recordEvidence(dir, ID, { task: 'T1', acceptance, kind: 'manual', summary: 's', procedure: 'p', expected: 'e', observed: '看过' });
     taskDone(dir, ID, 'T1');
+    audit(dir, ID);
     write(dir, 'backend/src/Late.java', 'class Late {}\n');
+    assert.equal(deriveStatus(dir, ID).status, 'applying'); // 复核后又改了代码：要重新复核
+    audit(dir, ID);
     const draft = buildDraft(dir, ID).draft;
-    assert.match(draft, /\*\*要你做什么\*\*：逐条核对验收矩阵后点「验收并归档」：归档即认可全部证据，并会运行项目检查/);
+    assert.match(draft, /\*\*要你做什么\*\*：现在不需要你操作：Agent 当前在「归档准备中」/);
     assert.match(draft, /证据齐全 2\/2，其中 2 条记录后代码有改动。/);
 
     write(dir, 'fail.flag', '');

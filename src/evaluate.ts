@@ -12,6 +12,7 @@ import { approve, deriveStatus } from './status.ts';
 import { applyStart, taskDone } from './exec.ts';
 import { recordEvidence, evidenceMatrix } from './evidence.ts';
 import { stageArchive, commitArchive } from './archive.ts';
+import { recordAudit } from './audit.ts';
 import { startUsage } from './usage.ts';
 
 export interface WorkflowCase {
@@ -205,6 +206,7 @@ export function runWorkflowSuite(version = 'unknown'): EvalReport {
     let outcome: EvalSample['outcome'] = 'pass', detail = '故障断言满足';
     const id = 'fixture';
     const write = (path: string, content: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); };
+    const audited = () => recordAudit(root, id, { verdict: 'pass', reviewer: 'fixture', summary: 'Independent review passed' });
     try {
       git(root, ['init', '-q']);
       git(root, ['config', 'user.name', 'tenon-eval']); git(root, ['config', 'user.email', 'eval@example.invalid']);
@@ -238,19 +240,21 @@ export function runWorkflowSuite(version = 'unknown'): EvalReport {
         write('.tenon/specs/auth/spec.md', '# auth\n\n## Requirements\n');
         assert.equal(deriveStatus(root, id).status, 'rebase_required');
       } else if (manual) {
-        // 人工证据不单独确认：记录后任务即可完成，人归档时一并认可
+        // 人工证据不单独确认：记录后任务即可完成，独立复核通过后归档时一并认可
         recordEvidence(root, id, { task: 'T1', acceptance: 'AC1', kind: 'manual', summary: 'Observed', procedure: 'Invoke API', expected: 'Denied', observed: 'Denied' });
         assert.equal(evidenceMatrix(root, id)[0].status, 'valid');
         taskDone(root, id, 'T1');
+        audited();
         assert.equal(deriveStatus(root, id).status, 'ready_to_archive');
       } else {
         const evidence = recordEvidence(root, id, { task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 'Assertion passed', check: 'unit', test: 'test.txt', assertion: 'Checks rejection and unchanged data', artifacts: ['test.txt'] });
         taskDone(root, id, 'T1');
+        audited();
         assert.equal(deriveStatus(root, id).status, 'ready_to_archive');
         if (fault === 'code-changed') {
-          // 改代码不让证据和任务失效，只标出来给人归档时复核
+          // 改代码不让证据和任务失效，只标出来；独立复核针对旧代码，要重新复核
           write('test.txt', 'changed');
-          assert.equal(evidenceMatrix(root, id)[0].code_changed, true); assert.equal(deriveStatus(root, id).status, 'ready_to_archive');
+          assert.equal(evidenceMatrix(root, id)[0].code_changed, true); assert.equal(deriveStatus(root, id).stage, 'audit');
         } else if (fault === 'check-failed') {
           assert.throws(() => stageArchive(root, id), /检查/);
           assert.equal(existsSync(join(root, '.tenon/runtime/tx', id)), false);

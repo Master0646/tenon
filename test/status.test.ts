@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { headCommit, worktreeHash } from '../src/core.ts';
 import { approve, deriveStatus } from '../src/status.ts';
-import { addEvent, append, at, commit, makeRepo, write, writeChange } from './fixture.ts';
+import { addEvent, append, at, audit, commit, makeRepo, write, writeChange } from './fixture.ts';
 
 const ID = 'role-access';
 const status = (dir: string) => deriveStatus(dir, ID).status;
@@ -62,7 +62,7 @@ test('批准后有提交改动影响路径 → rebase_required；改其他路径
   assert.equal(status(dir), 'approved');
 });
 
-test('开工 → 任务完成 → ready_to_archive；之后改代码不退回，旧的 verified 事件不影响状态', () => {
+test('开工 → 任务完成 → 等待复核 → 复核通过 ready_to_archive；提交不影响，之后改代码要重新复核；旧的 verified 事件不影响状态', () => {
   const dir = makeRepo();
   writeChange(dir, ID);
   approve(dir, ID);
@@ -76,13 +76,16 @@ test('开工 → 任务完成 → ready_to_archive；之后改代码不退回，
   assert.deepEqual(deriveStatus(dir, ID).tasks, { done: 0, total: 2 });
   addEvent(dir, ID, { type: 'task-done', at: at(), task: 'T1' });
   addEvent(dir, ID, { type: 'task-done', at: at(), task: 'T2' });
+  assert.equal(status(dir), 'applying');
+  assert.equal(deriveStatus(dir, ID).stage, 'audit');
+  audit(dir, ID);
   assert.equal(status(dir), 'ready_to_archive');
 
-  commit(dir, 'impl', true);
+  commit(dir, 'impl', true); // 提交不改代码内容，复核结论仍然有效
   assert.equal(status(dir), 'ready_to_archive');
 
   write(dir, 'backend/src/Role.java', 'enum Role { ADMIN, USER }\n');
-  assert.equal(status(dir), 'ready_to_archive');
+  assert.equal(status(dir), 'applying');
 
   addEvent(dir, ID, { type: 'archived', at: at(), actor: 'tester' });
   assert.equal(status(dir), 'archived');

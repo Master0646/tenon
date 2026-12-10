@@ -1,9 +1,9 @@
 # 由 tenon 生成；tenon update 会覆盖本文件。
-# approve / archive / review 只能由人在自己的终端中运行。
+# approve / review 只能由人在自己的终端中运行；archive 由 Agent 在独立复核通过后执行。
 prefix_rule(
-    pattern = ["tenon", ["approve", "archive", "review"]],
+    pattern = ["tenon", ["approve", "review"]],
     decision = "forbidden",
-    justification = "tenon approve / archive / review 只能由人在自己的终端中运行",
-    match = ["tenon approve demo", "tenon archive demo", "tenon review"],
-    not_match = ["tenon status", "tenon wiki lint"],
+    justification = "tenon approve / review 只能由人在自己的终端中运行",
+    match = ["tenon approve demo", "tenon review"],
+    not_match = ["tenon status", "tenon wiki lint", "tenon archive demo"],
 )

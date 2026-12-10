@@ -7,7 +7,7 @@ import { parse } from 'yaml';
 import { deriveStatus } from './status.ts';
 
 const DAY = 86_400_000;
-const COMMANDS = new Set(['init', 'update', 'new', 'validate', 'status', 'render', 'approve', 'apply', 'task', 'archive', 'check', 'doctor', 'wiki', 'evidence', 'resume']);
+const COMMANDS = new Set(['init', 'update', 'new', 'validate', 'status', 'render', 'approve', 'apply', 'task', 'archive', 'check', 'doctor', 'wiki', 'evidence', 'resume', 'audit']);
 const CATEGORIES = ['blocked', 'confusing', 'false-positive', 'missed-defect', 'other'] as const;
 type Category = typeof CATEGORIES[number];
 export interface UsageStart {

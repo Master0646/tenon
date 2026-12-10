@@ -19,6 +19,7 @@ import { render, reviewIssues } from './render.ts';
 import { reviewServer } from './review.ts';
 import { applyStart, taskDone } from './exec.ts';
 import { archiveSummary, commitArchive, discardArchive, pendingTx, stageArchive } from './archive.ts';
+import { recordAudit } from './audit.ts';
 import { fileURLToPath } from 'node:url';
 import { recordEvidence, evidenceMatrix } from './evidence.ts';
 import { startUsage, finishUsage, configureUsage, pruneUsage, addFeedback, usageReport, exportUsage, getCandidate, listCandidates, resolveCandidate } from './usage.ts';
@@ -55,19 +56,20 @@ const HELP = `tenon ${VERSION}
   wiki lint            校验知识页的引用、链接与是否过期
   req render <目录> [-o f]  把需求目录（<数据目录>/requirements/<章节>/）渲染成离线 html
                        （默认 <数据目录>/runtime/rendered/requirements/<章节>.html）
-  session <阶段> [目标]  给出该阶段新会话要用的模型、档位、标题、分组和首条消息（阶段：intake propose apply scan rescue）
+  session <阶段> [目标]  给出该阶段新会话要用的模型、档位、标题、分组和首条消息（阶段：intake propose apply audit scan rescue）
   validate <id>        校验变更文件是否齐全、格式正确
   status [id] [--all]  显示变更的派生状态；--all 同时列出已归档的变更
   render <id> [-o f]   从被审文件生成离线审查页（默认 <数据目录>/runtime/rendered/<id>.html）
   review [id]          启动本地审查台（只能由人在交互终端中运行）：在浏览器里批准、
-                       验收归档；保持终端打开，Ctrl+C 结束
+                       归档；保持终端打开，Ctrl+C 结束
   wait <id> [--timeout 秒]  等人批准、归档或发来批注后退出（Agent 在后台运行；默认 1800 秒）
   approve <id> [--hash h]  批准变更并绑定内容哈希（只能由人在交互终端中运行）；
                        --hash 为审查页上的哈希前缀，一致时直接批准
   apply <id> --start   记录开工（状态须为 approved）
   task done <id> <T>   记录任务完成
-  archive <id>         运行 project.yaml 的检查、列出验收证据，人确认后合并规范增量并归档
-                       （只能由人在交互终端中运行；归档即认可全部验收证据；中断后重跑即继续）
+  audit <id> --file <json>  记录独立复核结论（由实现者以外的子代理或会话写）；只对当前代码有效
+  archive <id>         运行 project.yaml 的检查、列出验收证据，合并规范增量并归档。须独立复核通过；
+                       Agent 可以执行，人在交互终端运行时要输入 y 确认；中断后重跑即继续
   check [--staged]     门禁检查（pre-commit hook 与 CI 使用）
   check --staged --project <dir>  在 code_roots 的代码仓库里检查暂存改动（代码仓库的 hook 使用）
   guard                供 Codex 的 PreToolUse 钩子调用：从标准输入读 JSON，拦截人专属命令和改 specs/、events.jsonl 的补丁
@@ -84,12 +86,15 @@ const { values: opts, positionals } = parseArgs({
 });
 const [cmd, arg] = positionals;
 
+// Codex 可以自己申请交互终端，所以除了 TTY 还看 Agent 的 shell 里才有的环境变量
+const agentEnv = (): string | undefined => ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'].find((k) => process.env[k]);
+const interactiveHuman = (): boolean => !agentEnv() && !!process.stdin.isTTY && !!process.stdout.isTTY;
+
 /** 人专属命令：Agent 的 shell 工具通常不是 TTY。这不是防篡改，只防 Agent 越级（见设计 §2.2） */
 function requireHuman(cmdName: string): void {
-  // Codex 可以自己申请交互终端，所以再看 Agent 的 shell 里才有的环境变量
-  const agentEnv = ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'].find((k) => process.env[k]);
-  if (agentEnv || !process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new DevflowError(`${cmdName} 只能由人在交互终端中运行${agentEnv ? `（检测到 Agent 环境变量 ${agentEnv}）` : ''}`, '请在你自己的终端里执行该命令，不要让 Agent 代为执行');
+  const env = agentEnv();
+  if (!interactiveHuman()) {
+    throw new DevflowError(`${cmdName} 只能由人在交互终端中运行${env ? `（检测到 Agent 环境变量 ${env}）` : ''}`, '请在你自己的终端里执行该命令，不要让 Agent 代为执行');
   }
 }
 
@@ -161,7 +166,12 @@ async function dispatch(): Promise<number> {
       const state = deriveStatus(root, id);
       const evidence = evidenceMatrix(root, id);
       const missing = evidence.filter((e) => e.status !== 'valid');
-      let next = state.status === 'draft' || state.status === 'rebase_required' ? `tenon render ${id}` : state.status === 'approved' ? `tenon apply ${id} --start` : state.status === 'ready_to_archive' ? `等人验收归档：tenon wait ${id}` : `tenon status ${id}`;
+      let next = state.status === 'draft' || state.status === 'rebase_required' ? `tenon render ${id}`
+        : state.status === 'approved' ? `tenon apply ${id} --start`
+        : state.status === 'ready_to_archive' ? `用 tenon-archive 更新知识页，再运行 tenon archive ${id}`
+        : state.stage === 'audit' && state.status === 'applying' ? `用 tenon-audit 做独立复核（子代理或新会话；模型见 tenon session audit ${id}）`
+        : state.stage === 'audit' ? `按复核意见修复后重新做独立复核（tenon-audit）`
+        : `tenon status ${id}`;
       const blockers = missing.filter((e) => ['missing', 'stale', 'invalid'].includes(e.status));
       if (state.reason.includes('快照')) next = '从 Git 恢复批准快照后重新运行 resume';
       else if (['applying', 'needs_fix'].includes(state.status) && blockers.length) next = `tenon evidence add ${id} --file <${blockers[0].acceptance}-evidence.json>`;
@@ -316,7 +326,7 @@ async function dispatch(): Promise<number> {
       const id = requireChange(root, arg);
       const seconds = opts.timeout === undefined ? 1800 : Number(opts.timeout);
       if (!Number.isFinite(seconds) || seconds <= 0) throw new DevflowError('--timeout 必须是正数（秒）');
-      // 只有人能产生这两类事件；归档后变更目录被移走
+      // 批准只有人能做；归档人和 Agent 都可能做。归档后变更目录被移走
       const acted = () => (existsSync(changeDir(root, id)) ? readEvents(root, id).filter((e) => ['approved', 'archived'].includes(e.type)).length : Infinity);
       const start = acted();
       const deadline = Date.now() + seconds * 1000;
@@ -391,16 +401,26 @@ async function dispatch(): Promise<number> {
       else console.log(`✓ ${task} 已完成；任务 ${st.tasks.done}/${st.tasks.total}`);
       return 0;
     }
+    case 'audit': {
+      const id = requireChange(root, arg);
+      if (!opts.file) throw new DevflowError('用法：tenon audit <id> --file <json>', 'JSON 字段：verdict（pass|fail）、reviewer、summary、findings（字符串数组，不通过时必填）');
+      const ev = recordAudit(root, id, JSON.parse(readFileSync(resolve(opts.file), 'utf8')));
+      const st = deriveStatus(root, id);
+      if (opts.json) console.log(JSON.stringify({ ...ev, status: st.status }, null, 2));
+      else console.log(`${ev.verdict === 'pass' ? '✓ 独立复核通过' : '✗ 独立复核未通过'}；${id}: ${st.status} — ${st.reason}`);
+      return 0;
+    }
     case 'archive': {
-      requireHuman('archive');
       requireInit(root);
       if (!arg) throw new DevflowError('缺少变更 ID', '用法：tenon archive <id>');
+      // 复核通过后 Agent 可以直接归档；人在交互终端里运行时仍逐项展示并确认
+      const human = interactiveHuman();
       if (pendingTx(root, arg)) {
         console.log(`发现 ${arg} 未完成的归档事务，继续执行剩余步骤`);
       } else {
         console.log('运行 project.yaml 的检查…');
-        console.log(archiveSummary(root, stageArchive(root, arg)).join('\n'));
-        if (!(await confirm('确认归档？输入 y 确认：'))) {
+        console.log(archiveSummary(root, stageArchive(root, arg, agentEnv() ? 'agent' : 'human')).join('\n'));
+        if (human && !(await confirm('确认归档？输入 y 确认：'))) {
           discardArchive(root, arg);
           return 1;
         }
@@ -440,7 +460,7 @@ async function main(): Promise<number> {
   try { if (before) approval_id = approvalCycle(root, changeId!).approval_id.replace(':', '-'); } catch { /* reporting cannot block commands */ }
   const handle = internal ? undefined : startUsage(root, { tool_version: VERSION, command: cmd ?? 'help', subcommand: ['task', 'evidence', 'wiki', 'req', 'session'].includes(cmd ?? '') ? arg : undefined, change_id: before || cmd === 'new' ? changeId : undefined, approval_id, status_before: before?.status });
   try {
-    const mutate = ['apply', 'task', 'approve', 'archive', 'evidence'].includes(cmd ?? '');
+    const mutate = ['apply', 'task', 'approve', 'archive', 'evidence', 'audit'].includes(cmd ?? '');
     // Interactive confirmation keeps the worktree lock until the command finishes.
     let code: number;
     if (mutate) {

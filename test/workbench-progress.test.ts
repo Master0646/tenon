@@ -8,7 +8,7 @@ import { applyStart, taskDone } from '../src/exec.ts';
 import { buildDraft } from '../src/render.ts';
 import { reviewServer } from '../src/review.ts';
 import { approve, deriveStatus, workNode, type ChangeStatus } from '../src/status.ts';
-import { commit, makeRepo, write, writeChange } from './fixture.ts';
+import { audit, commit, makeRepo, write, writeChange } from './fixture.ts';
 
 const ID = 'node-case';
 const TOKEN = 'tok-wb';
@@ -28,7 +28,7 @@ const node = (dir: string, st?: ChangeStatus) => workNode(dir, ID, st ?? deriveS
 const manual = (dir: string, task: string, acceptance: string) =>
   recordEvidence(dir, ID, { task, acceptance, kind: 'manual', summary: '看过', procedure: '打开页面', expected: '正常', observed: '正常' }).evidence_id;
 
-test('AC1 工作节点：写方案中、待你批准、待开工、实现中、补证据中、修复中、归档准备中、待你验收归档', () => {
+test('AC1 工作节点：写方案中、待你批准、待开工、实现中、补证据中、复核中、修复中、归档准备中', () => {
   const dir = repo();
   const base = `.tenon/changes/${ID}`;
   write(dir, `${base}/tasks.yaml`, 'schema_version: 2\ntasks: oops\n');
@@ -50,14 +50,14 @@ test('AC1 工作节点：写方案中、待你批准、待开工、实现中、�
   assert.deepEqual(node(dir, { id: ID, status: 'applying', reason: '', tasks: { done: 1, total: 2, implemented: 2 }, stage: 'tasks-left' }), { label: '补证据中', human: false });
   manual(dir, 'T2', 'AC2');
   taskDone(dir, ID, 'T2');
+  assert.deepEqual(node(dir), { label: '复核中', human: false });
+  audit(dir, ID, 'fail');
+  assert.deepEqual(node(dir), { label: '修复中', human: false });
+  write(dir, 'backend/src/Auth.java', 'class Auth { int fixed; }\n');
+  assert.deepEqual(node(dir), { label: '复核中', human: false });
+  audit(dir, ID);
   assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
-  assert.deepEqual(node(dir), { label: '待你验收归档', human: true });
-
-  // 任务都做完后又改了代码：仍然轮到人验收，不退回 Agent
-  write(dir, 'backend/src/Auth.java', 'class Auth { int later; }\n');
-  assert.deepEqual(node(dir), { label: '待你验收归档', human: true });
-  // 知识页检查有错误：归档会被拦，先由 Agent 更新知识页
-  write(dir, '.tenon/knowledge/pages/bad.md', '没有 frontmatter\n');
+  // 复核通过后由 Agent 更新知识页并归档，不再轮到人
   assert.deepEqual(node(dir), { label: '归档准备中', human: false });
 });
 
@@ -89,17 +89,17 @@ function withArchive(): string {
   return dir;
 }
 
-test('AC2 首页显示工作节点、没有状态列；已归档按时间倒序；只读页没有操作；/a/ 的 POST 返回 404', async () => {
+test('AC2 首页把轮到你的变更排在最前并显示工作节点、没有状态列；已归档默认收起、按时间倒序；只读页没有操作；/a/ 的 POST 返回 404', async () => {
   const dir = withArchive();
   const { server, origin, text } = await start(dir);
   try {
     const home = await text('/');
-    assert.match(home, /<th>工作节点<\/th>/);
-    assert.doesNotMatch(home, /<th>状态<\/th>|<th>轮到你<\/th>/);
-    assert.match(home, /class="node" data-human>待你批准/);
-    assert.match(home, /aria-controls="active" aria-selected="true">进行中 <small>1<\/small>/);
-    assert.match(home, /aria-controls="archived" aria-selected="false" tabindex="-1">已归档 <small>2<\/small>/);
-    assert.match(home, /<section role="tabpanel" id="archived"[^>]* hidden>[\s\S]*2026-03-04-newer[\s\S]*2026-01-02-older/);
+    // 需要人操作的变更单独排在「轮到你」，工作节点用红字标出；没有 Agent 在做的变更时不出空表
+    assert.match(home, /轮到你 <small>1<\/small>[\s\S]*<article class="df-slip">[\s\S]*<p class="df-slip-node"><b>待你批准<\/b>/);
+    assert.match(home, /\.df-slip-node b\{color:var\(--red\)/);
+    assert.doesNotMatch(home, /<table class="active">|<th>状态<\/th>/);
+    assert.match(home, /<details class="df-archived"><summary><h2>已归档 <small>2<\/small><\/h2><\/summary>[\s\S]*2026-03-04-newer[\s\S]*2026-01-02-older/);
+    assert.doesNotMatch(home, /<details class="df-archived" open/);
     assert.match(home, new RegExp(`href="/${TOKEN}/a/2026-03-04-newer"`));
 
     const page = await text('/a/2026-03-04-newer');
@@ -133,7 +133,7 @@ test('AC3 不再定时整页刷新；state 的 v 在追加事件、改被审文�
   const { server, origin, text, state } = await start(dir);
   try {
     const home = await text('/');
-    assert.match(home, /1 个进行中的变更，其中 1 个需要你处理/);
+    assert.match(home, /轮到你处理 <em>1<\/em> 个变更<\/h1><p class="lead">共 1 个进行中，Agent 在做 0 个；已归档 0 个。/);
     assert.match(home, /没有已归档的变更。/);
     assert.match(home, new RegExp(`class="review-link" href="/${TOKEN}/c/${ID}"`));
     const page = await text(`/c/${ID}`);
@@ -166,7 +166,7 @@ test('AC3 不再定时整页刷新；state 的 v 在追加事件、改被审文�
     assert.notEqual((await state(`/c/${ID}/state`)).v, c2.v);
     assert.notEqual((await state('/state')).v, h0.v);
     const afterApproval = await text('/');
-    assert.match(afterApproval, /1 个进行中的变更，其中 0 个需要你处理/);
+    assert.match(afterApproval, /没有要你处理的变更<\/h1><p class="lead">共 1 个进行中，Agent 在做 1 个/);
     assert.doesNotMatch(afterApproval, /class="review-link"/);
 
     assert.equal((await fetch(`${origin}/wrong/state`)).status, 404);

@@ -5,6 +5,8 @@ import { parse } from 'yaml';
 import { dfOf, archiveTarget, git, listChanges, repoFiles, type Issue } from './core.ts';
 
 const kdir = (root: string): string => `${dfOf(root)}/knowledge`;
+// verified_commit 写 "pending"：页面和还没提交的代码一起提交，以最近一次提交该页面的提交为准
+const PENDING = 'pending';
 const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 
 const EX_PAGE = `---
@@ -78,8 +80,8 @@ export function lintWiki(root: string): { issues: Issue[]; pages: Page[] } {
     if (!fm || typeof fm !== 'object' || fm.schema_version !== 1) err('frontmatter 必须包含 schema_version: 1', `示例：\n${EX_PAGE}`);
     else {
       if (typeof fm.title !== 'string' || !fm.title.trim()) err('title 必须是非空字符串', `示例：\n${EX_PAGE}`);
-      if (typeof fm.verified_commit !== 'string' || !/^[0-9a-f]{7,40}$/.test(fm.verified_commit)) {
-        err('verified_commit 必须是提交哈希', '写完页面后填入 git rev-parse --short HEAD 的输出');
+      if (typeof fm.verified_commit !== 'string' || (fm.verified_commit !== PENDING && !/^[0-9a-f]{7,40}$/.test(fm.verified_commit))) {
+        err('verified_commit 必须是提交哈希或 "pending"', '代码已提交时填 git rev-parse --short HEAD 的输出；页面要和未提交的代码一起提交时填 "pending"');
       }
       if (!Array.isArray(fm.sources) || !fm.sources.length) err('sources 不能为空：每页至少引用一个源码文件', `示例：\n${EX_PAGE}`);
       if (fm.related_specs !== undefined && !(Array.isArray(fm.related_specs) && fm.related_specs.every((s: unknown) => typeof s === 'string'))) {
@@ -166,6 +168,12 @@ function pendingArchiveFile(root: string, target: string): boolean {
 function staleness(root: string, rel: string, commit: string, paths: string[]): Issue[] {
   let changed: string[];
   try {
+    if (commit === PENDING) {
+      // 页面还有未提交的修改：正在和代码一起写，不判 stale
+      if (git(root, ['status', '--porcelain', '--', rel]).trim()) return [];
+      commit = git(root, ['log', '-1', '--format=%h', '--', rel]).trim();
+      if (!commit) return [];
+    }
     git(root, ['cat-file', '-e', `${commit}^{commit}`]);
     changed = git(root, ['diff', '--name-only', commit, '--', ...paths]).split('\n').filter(Boolean);
   } catch {

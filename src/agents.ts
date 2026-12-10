@@ -20,7 +20,6 @@ const OLD_END = '<!-- devflow:end -->';
 // 两种数据目录都保护：旧项目沿用 .devflow/
 export const CLAUDE_DENY = [
   'Bash(tenon approve *)',
-  'Bash(tenon archive *)',
   'Bash(tenon review)',
   'Bash(tenon review *)',
   ...['.tenon', '.devflow'].flatMap((d) => [
@@ -30,6 +29,8 @@ export const CLAUDE_DENY = [
     `Write(/${d}/changes/**/events.jsonl)`,
   ]),
 ];
+// 旧版本写入、现在要撤掉的禁止规则：archive 改为 Agent 在独立复核通过后执行
+const CLAUDE_UNDENY = ['Bash(tenon archive *)', 'Bash(devflow archive *)'];
 
 const CLAUDE_SETTINGS = '.claude/settings.json';
 const CODEX_RULES = '.codex/rules/tenon.rules';
@@ -100,7 +101,7 @@ export function agentDrift(root: string, agent: Agent): string[] {
   // 防线文件：被删或被改时技能还在，但 Agent 越级不再被拦
   if (agent === 'claude') {
     const deny = readJsonObject(join(root, CLAUDE_SETTINGS))?.permissions?.deny;
-    if (!Array.isArray(deny) || CLAUDE_DENY.some((r) => !deny.includes(r))) drift.push(CLAUDE_SETTINGS);
+    if (!Array.isArray(deny) || CLAUDE_DENY.some((r) => !deny.includes(r)) || CLAUDE_UNDENY.some((r) => deny.includes(r))) drift.push(CLAUDE_SETTINGS);
   } else {
     const rules = join(root, CODEX_RULES);
     if (!existsSync(rules) || readFileSync(rules, 'utf8') !== readFileSync(join(TPL, 'tenon.rules'), 'utf8')) drift.push(CODEX_RULES);
@@ -153,7 +154,7 @@ export function installAgents(root: string, agents: Agent[]): AgentResult {
     if (!settings) warnings.push(`${CLAUDE_SETTINGS} 不是合法的 JSON 对象，未写入禁止规则。请手动在 permissions.deny 中加入：${CLAUDE_DENY.join(', ')}`);
     else {
       settings.permissions ??= {};
-      const deny: unknown[] = Array.isArray(settings.permissions.deny) ? settings.permissions.deny : [];
+      const deny: unknown[] = (Array.isArray(settings.permissions.deny) ? settings.permissions.deny : []).filter((r: unknown) => !CLAUDE_UNDENY.includes(r as string));
       settings.permissions.deny = [...deny, ...CLAUDE_DENY.filter((r) => !deny.includes(r))];
       writeJson(CLAUDE_SETTINGS, settings);
     }

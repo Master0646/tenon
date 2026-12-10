@@ -5,10 +5,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { evidenceIssues, evidenceMatrix } from './evidence.ts';
 import {
   dfOf, DevflowError, appendEvent, parseEvents, changedPaths, currentSpecHash, git, hashFiles, headCommit, readEvents,
-  requireChange, requireInit, reviewedFiles, specCaps, worktreeHash, changeSchema, approvalCycle, doneTasks, implementedTasks, sha256, codeRoots, splitPaths, staleLimit, type DevflowEvent,
+  requireChange, requireInit, reviewedFiles, specCaps, worktreeHash, changeSchema, approvalCycle, doneTasks, implementedTasks, sha256, codeRoots, splitPaths, staleLimit, currentAudit, type DevflowEvent,
 } from './core.ts';
 import { loadChangeMeta, loadTasks, validateChange } from './validate.ts';
-import { lintWiki } from './wiki.ts';
 
 export interface ArchivedChange { id: string; status: 'archived'; archived_at: string | null }
 
@@ -33,8 +32,8 @@ export interface ChangeStatus {
   status: Status;
   reason: string;
   tasks: { done: number; total: number; implemented?: number };
-  /** applying 的细分：任务没做完或验收证据缺失、失效 */
-  stage?: 'tasks-left';
+  /** tasks-left：任务没做完或验收证据缺失、失效；audit：等待独立复核，或复核未通过（needs_fix） */
+  stage?: 'tasks-left' | 'audit';
 }
 
 type Of<T extends DevflowEvent['type']> = Extract<DevflowEvent, { type: T }>;
@@ -90,8 +89,11 @@ export function deriveStatus(root: string, id: string): ChangeStatus {
     const blockers = rows.filter((row) => ['missing', 'stale', 'invalid'].includes(row.status));
     if (blockers.length) return { ...r('applying', `还有 ${blockers.length} 条验收证据缺失或无效`), stage: 'tasks-left' };
   }
-  // 项目检查在归档时运行，人归档即认可全部验收证据
-  return r('ready_to_archive', '任务与验收证据齐全，等待人工验收并归档');
+  // 独立复核通过才能归档；项目检查在归档时运行
+  const audit = currentAudit(root, id);
+  if (!audit) return { ...r('applying', `${v2 ? '任务与验收证据齐全' : '任务已完成'}，等待独立复核`), stage: 'audit' };
+  if (audit.verdict === 'fail') return { ...r('needs_fix', `独立复核未通过：${audit.summary}`), stage: 'audit' };
+  return r('ready_to_archive', `独立复核已通过（${audit.reviewer}），可以归档`);
 }
 
 /** 已批准或已开工的变更距最后一条事件的小时数；没超过 stale_hours（默认 24）或不适用时为 null */
@@ -103,10 +105,9 @@ export function staleHours(root: string, id: string, st: ChangeStatus): number |
 }
 export const staleText = (hours: number): string => (hours < 48 ? `停滞 ${hours} 小时` : `停滞 ${Math.floor(hours / 24)} 天`);
 
-/** 这个变更现在轮到人做什么；不需要人时为 null。status 与审查台首页共用 */
+/** 这个变更现在轮到人做什么；不需要人时为 null。status 与审查台首页共用。归档由 Agent 在复核通过后做 */
 export function humanTodo(root: string, id: string, st: ChangeStatus): string | null {
-  if (st.status === 'draft' || st.status === 'rebase_required') return '待你批准';
-  return st.status === 'ready_to_archive' ? '待你验收归档' : null;
+  return st.status === 'draft' || st.status === 'rebase_required' ? '待你批准' : null;
 }
 
 /** 审查台首页的工作节点：流程走到哪一步；human 为真表示轮到人操作 */
@@ -118,10 +119,11 @@ export function workNode(root: string, id: string, st: ChangeStatus): { label: s
     case 'rebase_required': return { label: '待你批准', human: true };
     case 'approved': return agent('待开工');
     case 'applying':
+      if (st.stage === 'audit') return agent('复核中');
       return agent(st.tasks.implemented !== undefined && st.tasks.implemented === st.tasks.total ? '补证据中' : progress);
     case 'needs_fix': return agent('修复中');
-    // 归档会被知识页错误拦住（archive.ts 的 stageArchive）：先由 Agent 更新知识页
-    case 'ready_to_archive': return lintWiki(root).issues.some((i) => i.level === 'error') ? agent('归档准备中') : { label: '待你验收归档', human: true };
+    // 复核已通过：Agent 更新知识页后归档
+    case 'ready_to_archive': return agent('归档准备中');
     default: return agent('已归档');
   }
 }

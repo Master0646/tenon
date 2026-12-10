@@ -180,6 +180,8 @@ export interface EvidenceRecord {
   procedure?: string; expected?: string; observed?: string;
   /** 日志里的一行原文；quote_checked 表示记录时已在该次验证的日志中核对到它 */
   log_quote?: string; quote_checked?: boolean;
+  /** 修 bug 时：临时撤掉修复后这条测试失败的那一行输出（实现者自报，复核时核对） */
+  fails_without_fix?: string;
   /** 记录时验收条件的指纹；重新批准后指纹没变，这条证据继续有效 */
   condition_hash?: string;
   /** v2 evidence protocol metadata. Older events omit these fields and remain readable. */
@@ -199,7 +201,9 @@ export type DevflowEvent =
   | EvidenceRecord
   | { type: 'evidence-confirmed'; at: string; evidence_id: string; approval_id: string; worktree_hash: string; actor: string }
   | { type: 'evidence-confirmed-batch'; at: string; approval_id: string; worktree_hash: string; actor: string; evidence_ids: string[]; evidence?: { evidence_id: string; worktree_hash: string; content_hash?: string }[] }
-  /** checks：归档前运行的 project.yaml 检查；evidence_ids：人归档时一并认可的验收证据 */
+  /** 独立复核：另一个会话或子代理拿需求、验收条件和改动复核的结论，只对记录时的代码有效 */
+  | { type: 'audited'; at: string; worktree_hash: string; verdict: 'pass' | 'fail'; reviewer: string; summary: string; findings: string[] }
+  /** checks：归档前运行的 project.yaml 检查；evidence_ids：归档时一并认可的验收证据 */
   | { type: 'archived'; at: string; actor: string; checks?: { name: string; exit: number | null; log_hash: string }[]; evidence_ids?: string[] };
 
 const isStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -224,6 +228,9 @@ function eventError(ev: any): string | null {
     case 'evidence-confirmed-batch':
       return [ev.approval_id, ev.worktree_hash, ev.actor].every(isStr) && Array.isArray(ev.evidence_ids) && ev.evidence_ids.length > 0 &&
         ev.evidence_ids.every(isStr) && new Set(ev.evidence_ids).size === ev.evidence_ids.length ? null : 'evidence-confirmed-batch 字段不完整';
+    case 'audited':
+      return [ev.worktree_hash, ev.reviewer, ev.summary].every(isStr) && ['pass', 'fail'].includes(ev.verdict) && Array.isArray(ev.findings) && ev.findings.every(isStr)
+        ? null : 'audited 事件字段不完整';
     case 'archived':
       return isStr(ev.actor) ? null : 'archived 事件缺少 actor';
     default:
@@ -397,6 +404,12 @@ export function implementedTasks(root: string, id: string, hash?: string): Set<s
   const current = hash ?? worktreeHash(root);
   return new Set(readEvents(root, id).flatMap((e) =>
     e.type === 'task-done' && (e.approval_id === cycle.approval_id || e.worktree_hash === current) && (e.completion_version === 2 || e.completion_version === undefined) ? [e.task] : []));
+}
+
+/** 本轮批准后、针对当前代码的最近一次独立复核；记录后代码改过就没有 */
+export function currentAudit(root: string, id: string, hash?: string): Extract<DevflowEvent, { type: 'audited' }> | undefined {
+  const current = hash ?? worktreeHash(root);
+  return approvalCycle(root, id).events.findLast((e): e is Extract<DevflowEvent, { type: 'audited' }> => e.type === 'audited' && e.worktree_hash === current);
 }
 
 export function approvalCycle(root: string, id: string) {

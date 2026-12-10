@@ -1,12 +1,12 @@
 // tenon archive：运行 project.yaml 的检查、合并 delta 到当前规范、更新 specs.lock、移动变更到 changes/archive/
-// 人执行归档即认可验收矩阵里的全部证据（不再逐条确认）
+// 状态须为 ready_to_archive（独立复核已通过）；归档即认可验收矩阵里的全部证据。人和 Agent 都可以执行
 // 事务：先把全部输出写到 runtime/tx/<id>/ 并写 tx.json（提交点），再逐步执行；每一步可重复执行，中断后重跑即前滚
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import {
-  dfOf, DevflowError, worktreeHash, hashFiles, reviewedFiles, appendEvent, archiveTarget, changeDir, currentSpecHash, git, readEvents, requireChange, requireInit, sha256, specCaps,
+  dfOf, DevflowError, worktreeHash, hashFiles, reviewedFiles, appendEvent, archiveTarget, changeDir, currentAudit, currentSpecHash, git, readEvents, requireChange, requireInit, sha256, specCaps,
 } from './core.ts';
 import { mergeSpec, parseDelta } from './spec.ts';
 import { evidenceIssues, evidenceMatrix } from './evidence.ts';
@@ -75,7 +75,7 @@ export function runChecks(root: string, id: string): { checks: CheckRun[]; probl
 }
 
 /** 计算全部输出并写入事务目录；任何检查不通过都不写任何东西 */
-export function stageArchive(root: string, id: string): Tx {
+export function stageArchive(root: string, id: string, by: 'human' | 'agent' = 'human'): Tx {
   requireInit(root);
   requireChange(root, id);
   const st = deriveStatus(root, id);
@@ -119,6 +119,7 @@ export function stageArchive(root: string, id: string): Tx {
     actor = git(root, ['config', 'user.name']).trim();
   } catch { /* 未配置 */ }
   if (!actor) throw new DevflowError('未配置 git user.name，无法记录归档人', 'git config user.name "<你的名字>"');
+  if (by === 'agent') actor += '（Agent）';
 
   const dir = txDir(root, id);
   rmSync(dir, { recursive: true, force: true });
@@ -138,12 +139,14 @@ export function stageArchive(root: string, id: string): Tx {
 }
 
 /** 人在确认时取消：提交点之前，直接丢弃事务目录 */
-/** 终端归档确认前给人看的内容：检查结果、全部验收证据（归档即认可）、将写入与移动的文件 */
+/** 归档前给人看的内容：检查结果、独立复核、全部验收证据（归档即认可）、将写入与移动的文件 */
 export function archiveSummary(root: string, tx: Tx): string[] {
+  const audit = currentAudit(root, tx.id);
   return [
     `变更：${tx.id}  归档人：${tx.actor}`,
     tx.checks?.length ? `检查：${tx.checks.map((c) => `✓ ${c.name}`).join('  ')}` : '检查：project.yaml 没有声明检查命令，已跳过',
-    '验收证据（确认归档即认可以下全部内容）：',
+    `独立复核：${audit ? `通过（${audit.reviewer}）${audit.summary}` : '无'}`,
+    '验收证据（归档即认可以下全部内容）：',
     ...evidenceMatrix(root, tx.id).map((e) => `  ${e.task}/${e.acceptance} ${e.text}\n    ${e.basis ?? ''}${e.code_changed ? '\n    ! 记录后代码有改动，请复核' : ''}`),
     '将写入：',
     ...tx.writes.map((w) => `  ${w.to}`),

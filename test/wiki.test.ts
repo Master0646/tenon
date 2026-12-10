@@ -34,6 +34,19 @@ test('改动被引用文件 → stale（未提交与已提交都算）', () => {
   assert.deepEqual(errs(dir), []);
 });
 
+test('verified_commit 写 "pending"：页面未提交时不判 stale；和代码一起提交后，以提交页面的那次提交为准', () => {
+  const { dir } = setup();
+  write(dir, 'backend/src/Auth.java', 'class Auth { int x; }\n');
+  write(dir, '.tenon/knowledge/pages/auth.md', page('"pending"', '  - path: backend/src/Auth.java\n    symbol: Auth'));
+  assert.deepEqual(lintWiki(dir).issues, []);
+  commit(dir, 'code and page', true);
+  assert.deepEqual(lintWiki(dir).issues, []);
+  write(dir, 'backend/src/Auth.java', 'class Auth { int y; }\n');
+  assert.match(warns(dir).join(), /stale：引用的文件在 [0-9a-f]{7,} 之后有改动：backend\/src\/Auth\.java/);
+  write(dir, '.tenon/knowledge/pages/auth.md', page('"later"', '  - path: backend/src/Auth.java\n    symbol: Auth'));
+  assert.match(errs(dir).join(), /verified_commit 必须是提交哈希或 "pending"/);
+});
+
 test('删除被引用文件、符号消失 → broken', () => {
   const { dir } = setup();
   write(dir, 'backend/src/Auth.java', 'class Login {}\n');

@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { archive, archiveSummary, archiveTarget, commitArchive, pendingTx, stageArchive } from '../src/archive.ts';
+import { recordAudit } from '../src/audit.ts';
 import { check } from '../src/check.ts';
 import { applyStart, taskDone } from '../src/exec.ts';
 import { approve, deriveStatus } from '../src/status.ts';
 import { lintWiki } from '../src/wiki.ts';
-import { DELTA_ADD, cli, commit, g, makeRepo, write, writeChange } from './fixture.ts';
+import { CLI, DELTA_ADD, HUMAN_ENV, audit, cli, commit, g, makeRepo, write, writeChange } from './fixture.ts';
 
 const ID = 'role-access';
 const status = (dir: string, id = ID) => deriveStatus(dir, id).status;
@@ -54,20 +56,34 @@ test('task done：依赖顺序、未知任务、重复标记、未开工', () =>
   assert.deepEqual(deriveStatus(dir, ID).tasks, { done: 2, total: 2 });
 });
 
-test('任务做完即 ready_to_archive，之后改代码不退回；归档时检查失败则拒绝并给出日志', () => {
+test('任务做完先等独立复核：不通过 needs_fix，通过才 ready_to_archive，之后改代码要重新复核；归档时检查失败则拒绝并给出日志', () => {
   const dir = makeRepo();
   ready(dir);
+  assert.throws(() => recordAudit(dir, ID, { verdict: 'pass', reviewer: 'r', summary: 's' }), /applying，还不能记录复核/);
   taskDone(dir, ID, 'T1');
   taskDone(dir, ID, 'T2');
-  assert.equal(status(dir), 'ready_to_archive');
-  write(dir, 'backend/src/Role.java', 'enum Role { ADMIN }\n');
-  assert.equal(status(dir), 'ready_to_archive');
+  const st = () => { const s = deriveStatus(dir, ID); return [s.status, s.stage, s.reason]; };
+  assert.deepEqual(st(), ['applying', 'audit', '任务已完成，等待独立复核']);
+  assert.throws(() => archive(dir, ID), /applying，不能归档/);
+  assert.throws(() => recordAudit(dir, ID, { verdict: 'fail', reviewer: 'r', summary: 's' }), /findings 至少写一条/);
+  assert.throws(() => recordAudit(dir, ID, { verdict: 'ok', reviewer: 'r', summary: 's' }), /verdict 只能是 pass 或 fail/);
+  assert.throws(() => recordAudit(dir, ID, { verdict: 'pass', reviewer: '', summary: 's' }), /reviewer 必须是非空字符串/);
+  assert.throws(() => recordAudit(dir, ID, { verdict: 'pass', reviewer: 'r', summary: 's', score: 1 }), /未知复核字段：score/);
+  audit(dir, ID, 'fail');
+  assert.deepEqual(st(), ['needs_fix', 'audit', '独立复核未通过：相邻功能被改坏']);
+  write(dir, 'backend/src/Role.java', 'enum Role { ADMIN }\n'); // 按复核意见修复：旧结论不再适用
+  assert.deepEqual(st(), ['applying', 'audit', '任务已完成，等待独立复核']);
+  audit(dir, ID);
+  assert.deepEqual(st(), ['ready_to_archive', undefined, '独立复核已通过（test-reviewer），可以归档']);
+  write(dir, 'backend/src/Role.java', 'enum Role { ADMIN, USER }\n');
+  assert.equal(status(dir), 'applying');
   assert.deepEqual(deriveStatus(dir, ID).tasks, { done: 2, total: 2 });
 
   const dir2 = makeRepo();
   ready(dir2, [{ name: 'ok', run: 'true' }, { name: 'bad', run: 'echo boom; exit 3' }]);
   taskDone(dir2, ID, 'T1');
   taskDone(dir2, ID, 'T2');
+  audit(dir2, ID);
   const e = (() => { try { stageArchive(dir2, ID); } catch (x) { return x as Error & { hint?: string }; } })();
   assert.match(e?.message ?? '', /检查没有通过/);
   assert.match(e?.hint ?? '', /检查 bad 退出码 3，日志：(.+bad\.log)/);
@@ -77,7 +93,7 @@ test('任务做完即 ready_to_archive，之后改代码不退回；归档时检
 });
 
 test('归档检查：命令无法运行、运行中改动工作树时拒绝；没有声明命令时跳过', () => {
-  const done = (dir: string) => { taskDone(dir, ID, 'T1'); taskDone(dir, ID, 'T2'); };
+  const done = (dir: string) => { taskDone(dir, ID, 'T1'); taskDone(dir, ID, 'T2'); audit(dir, ID); };
   const missing = makeRepo();
   ready(missing, [{ name: 'x', run: 'definitely-not-a-command-xyz' }]);
   done(missing);
@@ -115,6 +131,7 @@ function readyToArchive(dir: string, id = ID) {
   }
   taskDone(dir, id, 'T1');
   taskDone(dir, id, 'T2');
+  audit(dir, id);
   assert.equal(status(dir, id), 'ready_to_archive');
 }
 
@@ -153,6 +170,7 @@ test('archive：任务未完成、知识页有错误时拒绝', () => {
   assert.throws(() => archive(dir, ID), /applying，不能归档/);
   taskDone(dir, ID, 'T1');
   taskDone(dir, ID, 'T2');
+  audit(dir, ID);
   write(dir, '.tenon/knowledge/pages/x.md', '没有 frontmatter\n');
   assert.throws(() => archive(dir, ID), /知识页有 \d+ 个错误/);
   assert.equal(pendingTx(dir, ID), false);
@@ -210,14 +228,15 @@ test('commitArchive 可重复执行：事务完成后再调用不会出错也不
   assert.equal(readFileSync(join(dir, tx.move.to, 'events.jsonl'), 'utf8').match(/"type":"archived"/g)?.length, 1);
 });
 
-test('CLI：archive 非 TTY 被拒；verify 命令已删除；归档后提交走 hook 通过', () => {
+test('CLI：复核通过后 Agent 直接归档（不要 TTY，归档人标出 Agent）；verify 命令已删除；归档后提交走 hook 通过', () => {
   const dir = makeRepo();
   readyToArchive(dir);
-  const a = cli(dir, 'archive', ID);
-  assert.equal(a.status, 1);
-  assert.match(a.stderr, /交互终端/);
   assert.match(cli(dir, 'verify', ID).stderr, /未知命令：verify/);
-  archive(dir, ID);
+  const a = spawnSync(process.execPath, [CLI, 'archive', ID], { cwd: dir, encoding: 'utf8', input: '', env: { ...HUMAN_ENV, CLAUDECODE: '1' } });
+  assert.equal(a.status, 0, a.stderr);
+  assert.match(a.stdout, /^独立复核：通过（test-reviewer）复核通过$/m);
+  assert.match(a.stdout, /✓ 已归档到/);
+  assert.match(readFileSync(join(dir, archiveTarget(dir, ID), 'events.jsonl'), 'utf8'), /"actor":"tester（Agent）"/);
   commit(dir, 'archive'); // 走 pre-commit hook
 });
 
@@ -241,17 +260,24 @@ test('v2 CLI: evidence → completion, resume selects gaps; code edits keep proo
   recordEvidence(dir, ID, input);
   assert.match(JSON.parse(cli(dir, 'resume', ID, '--json').stdout).next, /task done/);
   taskDone(dir, ID, 'T1');
+  assert.equal(deriveStatus(dir, ID).reason, '任务与验收证据齐全，等待独立复核');
+  assert.match(JSON.parse(cli(dir, 'resume', ID, '--json').stdout).next, /tenon-audit.*tenon session audit role-access/);
+  audit(dir, ID);
   assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
+  assert.match(JSON.parse(cli(dir, 'resume', ID, '--json').stdout).next, /tenon-archive.*tenon archive role-access/);
   write(dir, 'backend/src/Auth.java', 'class Auth { int change; }\n');
   assert.equal(deriveStatus(dir, ID).tasks.done, 1);
-  assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
+  // 证据仍然算数，但复核针对的是旧代码：要重新复核
+  assert.equal(deriveStatus(dir, ID).status, 'applying');
   assert.equal(evidenceMatrix(dir, ID)[0].code_changed, true);
+  audit(dir, ID);
   assert.notEqual(cli(dir, 'evidence', 'confirm', ID, 'x', '--json').status, 0);
   const page = cli(dir, 'render', ID, '--json');
   assert.equal(page.status, 0, page.stderr + page.stdout);
   // 终端归档确认前列出检查、每条证据的编号与依据、代码改动复核行
   const summary = archiveSummary(dir, stageArchive(dir, ID)).join('\n');
   assert.match(summary, /^检查：✓ tests$/m);
+  assert.match(summary, /^独立复核：通过（test-reviewer）复核通过$/m);
   assert.match(summary, /^  T1\/AC1 Reject ordinary user\n    自动：backend\/access\.test\.ts.*日志「status is 403」归档时核对\n    ! 记录后代码有改动，请复核$/m);
   const r = commitArchive(dir, ID);
   assert.match(readFileSync(join(dir, r.target, 'events.jsonl'), 'utf8'), /"evidence_ids":\["[0-9a-f-]+"\]/);
@@ -267,6 +293,7 @@ test('归档确认列表：未声明检查时写明已跳过，人工证据列�
   applyStart(dir, ID);
   recordEvidence(dir, ID, { task: 'T1', acceptance: 'AC1', kind: 'manual', summary: 's', procedure: 'p', expected: 'e', observed: '看到 3 个用户' });
   taskDone(dir, ID, 'T1');
+  audit(dir, ID);
   const lines = archiveSummary(dir, stageArchive(dir, ID));
   assert.ok(lines.includes('检查：project.yaml 没有声明检查命令，已跳过'), lines.join('\n'));
   assert.ok(lines.includes('  T1/AC1 Admin sees list\n    人工：看到 3 个用户'), lines.join('\n'));
@@ -285,6 +312,7 @@ test('归档时核对自动证据的日志原文：不在检查输出里则拒�
   applyStart(dir, ID);
   recordEvidence(dir, ID, { task: 'T1', acceptance: 'AC1', kind: 'automated', summary: 's', check: 'tests', test: 'backend/access.test.ts', assertion: 'a', log_quote: 'made up line' });
   taskDone(dir, ID, 'T1');
+  audit(dir, ID);
   assert.throws(() => archive(dir, ID), (e: Error & { hint?: string }) => /T1\/AC1 的日志原文「made up line」不在本次 tests 的输出中/.test(e.hint ?? ''));
   assert.equal(pendingTx(dir, ID), false);
 });
@@ -349,8 +377,12 @@ test('轻量变更：new --lite 不生成 design.md，填写后同一套命令�
   applyStart(dir, id);
   write(dir, 'backend/src/Auth.java', 'class Auth { /* 403 */ }\n');
   taskDone(dir, id, 'T1');
-  assert.equal(status(dir, id), 'ready_to_archive');
-  commit(dir, 'code', true);
+  assert.equal(status(dir, id), 'applying');
+  // 轻量变更同样要独立复核；复核结论经 CLI 记录
+  write(dir, '.tenon/runtime/audit.json', JSON.stringify({ verdict: 'pass', reviewer: 'claude-opus-5-5', summary: '403 与相邻接口都核对过' }));
+  const au = cli(dir, 'audit', id, '--file', '.tenon/runtime/audit.json');
+  assert.equal(au.status, 0, au.stderr);
+  assert.match(au.stdout, /✓ 独立复核通过；2026-12-09-lite: ready_to_archive — 独立复核已通过（claude-opus-5-5），可以归档/);
   archive(dir, id);
   assert.match(readFileSync(join(dir, '.tenon/specs/auth/spec.md'), 'utf8'), /用户列表需要 ADMIN/);
 });

@@ -1,4 +1,4 @@
-// tenon review：本地审查台。由人在终端启动，之后在浏览器里批准、确认人工证据、归档。
+// tenon review：本地审查台。由人在终端启动，之后在浏览器里拍板、批注、批准，复核通过后也可以在这里归档。
 // 只监听 127.0.0.1；所有地址都带启动时生成的随机令牌，令牌只打印在人的终端里。
 // 与 requireHuman 一样，这不是防篡改，只防 Agent 越级。
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { dfOf, CHANGE_ID, DevflowError, hashFiles, listChanges, readEvents, requireChange, requireInit, reviewedFiles, withWorktreeLock } from './core.ts';
 import { isWaiting, listFeedback, saveFeedback } from './feedback.ts';
-import { documentStyle, joinery, masthead, overviewStyle, sharedStyle, workbenchStyle } from './review-style.ts';
-import { renderArchived, renderHtml } from './render.ts';
+import { archivedStyle, caret, masthead, overviewStyle, paperStyle, workbenchStyle } from './review-style.ts';
+import { renderArchived, renderHtml, todoText, when } from './render.ts';
 import { approve, deriveStatus, listArchived, prepareApproval, staleHours, staleText, workNode, type Status } from './status.ts';
 import { finishUsage, startUsage } from './usage.ts';
 import { loadChangeMeta } from './validate.ts';
@@ -30,10 +30,14 @@ function ago(at: string | undefined): string {
   return min < 60 ? `${min} 分钟前` : min < 48 * 60 ? `${Math.round(min / 60)} 小时前` : `${Math.round(min / 1440)} 天前`;
 }
 
+/** 事件时间 → 「2026-12-09 21:14」 */
+
+const crumbs = (token: string, last: string) => `<nav class="df-crumbs" aria-label="位置"><a href="/${token}/">全部变更</a><span aria-hidden="true">/</span><span>${esc(last)}</span></nav>`;
+
 const SHELL = (token: string, title: string, body: string) => `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)}</title><style>${sharedStyle}${overviewStyle}</style></head>
-<body><header class="nav">${masthead(token)}</header><main>${body}</main></body></html>`;
+<title>${esc(title)}</title><style>${paperStyle}${overviewStyle}</style></head>
+<body><header class="df-bar">${masthead(token)}</header><main class="df-index">${body}</main></body></html>`;
 
 const fingerprint = (data: unknown): string => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16);
 
@@ -72,75 +76,60 @@ function changeVersion(root: string, id: string): string {
 
 function approvalHistory(root: string, id: string): string {
   const approvals = readEvents(root, id).filter((event) => event.type === 'approved');
-  if (!approvals.length) return '<p class="df-approval-empty">尚无批准记录。</p>';
+  if (!approvals.length) return '';
   const items = approvals.slice().reverse().map((event) => {
     if (event.type !== 'approved') return '';
     const decisions = event.decisions?.length
       ? `<ul>${event.decisions.map((decision) => `<li><span>${esc(decision.question)}</span><b>${esc(decision.answer)}</b></li>`).join('')}</ul>`
       : '<p>本次批准没有待拍板事项。</p>';
-    return `<li><div class="df-approval-entry"><time datetime="${esc(event.at)}">${esc(event.at)}</time><span>批准人：${esc(event.actor)}</span></div><code title="${esc(event.hash)}">版本 ${esc(event.hash.slice(0, 12))}…</code>${decisions}</li>`;
+    return `<li><time datetime="${esc(event.at)}">${esc(when(event.at))}</time> · 批准人 ${esc(event.actor)}<br><code title="${esc(event.hash)}">版本 ${esc(event.hash.slice(7, 19))}</code>${decisions}</li>`;
   }).join('');
-  return `<section class="df-approval-history"><h3>批准记录（${approvals.length}）</h3><ol>${items}</ol></section>`;
+  return `<details class="df-approval-history"><summary>批准记录（${approvals.length}）</summary><ol>${items}</ol></details>`;
+}
+
+const ARROW = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M1 7h11M8 3l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+
+/** 任务进度：每个任务一格，做完的涂黑；超过 12 个任务按比例画 12 格 */
+function ticks(tasks: { done: number; total: number } | null): string {
+  if (!tasks?.total) return '';
+  const n = Math.min(tasks.total, 12);
+  const on = Math.round((tasks.done / tasks.total) * n);
+  return `<span class="ticks" aria-hidden="true">${Array.from({ length: n }, (_, i) => `<i${i < on ? ' data-on' : ''}></i>`).join('')}</span>`;
 }
 
 function index(root: string, token: string): string {
   const rows = indexRows(root);
   const human = rows.filter((r) => r.node.human);
-  const first = human[0];
-  const heading = `<h1>变更总览</h1><p class="lead">${rows.length} 个进行中的变更，其中 ${human.length} 个需要你处理。</p>`;
-  const overview = first ? `${heading}<section class="focus">${joinery}<div class="focus-copy">
-<span class="node">${esc(first.node.label)}</span><h2>${esc(first.title || first.id)}</h2>
-<p>${first.node.label === '待你批准' && first.decisions ? `审批前有 ${first.decisions} 项决定需要你确认。` : esc(first.reason)}</p>
-<a class="review-link" href="/${token}/c/${first.id}">进入审查 <span aria-hidden="true">→</span></a></div></section>`
-    : `<header class="overview-idle"><div>${heading}</div>${joinery}</header>`;
-  const body = rows.length
-    ? `<table class="active"><thead><tr><th>变更</th><th>工作节点</th><th>任务进度</th><th>最后活动</th></tr></thead><tbody>${rows.map((r) => `<tr>
-<td><a class="id" href="/${token}/c/${r.id}">${esc(r.title || r.id)}</a>${r.title ? `<span class="change-id">${esc(r.id)}</span>` : ''}</td>
-<td><span class="node"${r.node.human ? ' data-human' : ''}>${esc(r.node.label)}</span><span class="reason">${esc(r.reason)}</span></td>
-<td class="num">${r.tasks ? `${r.tasks.done} / ${r.tasks.total}` : '—'}${r.tasks?.total ? `<progress aria-label="任务进度" value="${r.tasks.done}" max="${r.tasks.total}"></progress>` : ''}</td>
-<td class="num">${ago(r.last)}${r.stale === null ? '' : `<br><span class="stale">${staleText(r.stale)}</span>`}<span class="row-arrow" aria-hidden="true">→</span></td></tr>`).join('')}</tbody></table>`
-    : '<p class="empty">没有进行中的变更。</p>';
+  const agent = rows.filter((r) => !r.node.human);
   const archived = archivedRows(root);
+  // 首屏先说事实：几个变更等你；总数放在副标题
+  const heading = `<header data-v="${indexVersion(root, rows)}"><p class="df-kicker">变更总览</p><h1>${human.length ? `轮到你处理 <em>${human.length}</em> 个变更` : '没有要你处理的变更'}</h1><p class="lead">共 ${rows.length} 个进行中，Agent 在做 ${agent.length} 个；已归档 ${archived.length} 个。</p></header>`;
+  const turn = human.length ? `<section aria-labelledby="df-turn"><h2 id="df-turn">${caret}轮到你 <small>${human.length}</small></h2>${human.map((r) => `<article class="df-slip"><div>
+<a class="df-slip-title" href="/${token}/c/${r.id}">${esc(r.title || r.id)}</a>${r.title ? `<span class="change-id">${esc(r.id)}</span>` : ''}
+<p class="df-slip-node"><b>${esc(r.node.label)}</b><span>${r.node.label === '待你批准' && r.decisions ? `审批前有 ${r.decisions} 项决定需要你确认` : esc(r.reason)}</span></p></div>
+<a class="review-link" href="/${token}/c/${r.id}">进入审查${ARROW}</a></article>`).join('')}</section>` : '';
+  const active = agent.length
+    ? `<table class="active"><thead><tr><th>变更</th><th>工作节点</th><th>任务进度</th><th>最后活动</th></tr></thead><tbody>${agent.map((r) => `<tr>
+<td><a class="id" href="/${token}/c/${r.id}">${esc(r.title || r.id)}</a>${r.title ? `<span class="change-id">${esc(r.id)}</span>` : ''}</td>
+<td><span class="node">${esc(r.node.label)}</span><span class="reason">${esc(r.reason)}</span></td>
+<td class="num">${r.tasks ? `${r.tasks.done} / ${r.tasks.total}` : '—'}${ticks(r.tasks)}</td>
+<td class="num">${ago(r.last)}${r.stale === null ? '' : `<span class="stale">${staleText(r.stale)}</span>`}</td></tr>`).join('')}</tbody></table>`
+    : `<p class="empty">${rows.length ? '没有 Agent 正在处理的变更。' : '没有进行中的变更。Agent 用 tenon-propose 写好方案后，会出现在这里。'}</p>`;
   const arch = archived.length
     ? `<table class="arch"><thead><tr><th>变更</th><th>归档时间</th></tr></thead><tbody>${archived.map((a) => `<tr>
 <td><a class="id" href="/${token}/a/${esc(a.id)}">${esc(a.title || a.id)}</a>${a.title ? `<span class="change-id">${esc(a.id)}</span>` : ''}</td><td class="num">${ago(a.archived_at ?? undefined)}</td></tr>`).join('')}</tbody></table>`
     : '<p class="empty">没有已归档的变更。</p>';
-  return SHELL(token, 'Tenon 审查台', `${overview}
-<div class="change-tabs" role="tablist" aria-label="变更列表" data-v="${indexVersion(root, rows)}">
-<button type="button" role="tab" id="tab-active" aria-controls="active" aria-selected="true">进行中 <small>${rows.length}</small></button>
-<button type="button" role="tab" id="tab-archived" aria-controls="archived" aria-selected="false" tabindex="-1">已归档 <small>${archived.length}</small></button>
-</div>
-<section role="tabpanel" id="active" aria-labelledby="tab-active" tabindex="0">${body}</section>
-<section role="tabpanel" id="archived" aria-labelledby="tab-archived" tabindex="0" hidden>${arch}</section>
+  return SHELL(token, 'Tenon 审查台', `${heading}${turn}
+<section aria-labelledby="df-active"><h2 id="df-active">Agent 进行中 <small>${agent.length}</small></h2>${active}</section>
+<details class="df-archived"><summary><h2>已归档 <small>${archived.length}</small></h2></summary>${arch}</details>
 <button type="button" class="df-new" hidden>有新进展，点此刷新</button>
 <script>
 (() => {
-  const tablist = document.querySelector('.change-tabs');
-  const v = tablist.dataset.v;
-  const tabs = [...tablist.querySelectorAll('[role=tab]')];
-  const select = (tab) => {
-    for (const item of tabs) {
-      const active = item === tab;
-      item.setAttribute('aria-selected', String(active));
-      item.tabIndex = active ? 0 : -1;
-      document.getElementById(item.getAttribute('aria-controls')).hidden = !active;
-    }
-  };
-  const activate = (tab) => {
-    select(tab);
-    history.replaceState({ ...history.state, reviewTab: tab.id }, '');
-  };
-  select(tabs.find((tab) => tab.id === history.state?.reviewTab) || tabs[0]);
-  for (const [index, tab] of tabs.entries()) {
-    tab.addEventListener('click', () => activate(tab));
-    tab.addEventListener('keydown', (event) => {
-      const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
-      if (next === undefined) return;
-      event.preventDefault();
-      activate(tabs[next]);
-      tabs[next].focus();
-    });
-  }
+  const v = document.querySelector('[data-v]').dataset.v;
+  // 已归档列表的展开状态跟着历史记录走：刷新后保持
+  const archived = document.querySelector('.df-archived');
+  archived.open = Boolean(history.state && history.state.reviewArchived);
+  archived.addEventListener('toggle', () => history.replaceState({ ...history.state, reviewArchived: archived.open }, ''));
   const tip = document.querySelector('.df-new');
   tip.addEventListener('click', () => location.reload());
   const timer = setInterval(async () => {
@@ -153,14 +142,92 @@ function index(root: string, token: string): string {
 </script>`);
 }
 
-/** 已归档变更的只读页：只有返回链接，没有操作栏、批注和状态轮询 */
-const ARCHIVED_BAR = (token: string) => `<style>${sharedStyle}${documentStyle}</style><header class="df-ro">${masthead(token)}<p><a href="/${token}/">← 全部变更</a><span>已归档，只读</span></p></header>`;
+/** 已归档变更的只读页：顶栏带返回路径，没有操作、批注和状态轮询 */
+const ARCHIVED_BAR = (token: string) => `<style>${archivedStyle}</style><header class="df-ro">${masthead(token, crumbs(token, '已归档，只读'))}</header>`;
+
+// 版式：把顶栏、校样纸和页边栏排好；首个面板「进展与待办」拆开，进度行进页头、待拍板事项进页边栏；生成页内导航
+const LAYOUT_SCRIPT = `<script>
+(() => {
+  const bar = document.querySelector('.df-bar');
+  const desk = document.querySelector('.df-desk');
+  const margin = desk.querySelector('.df-margin');
+  const doc = document.querySelector('.am-doc');
+  const head = doc.querySelector('.am-head');
+  const nav = document.querySelector('.df-toc');
+  document.body.prepend(bar, desk);
+  desk.prepend(doc);
+  head.append(document.querySelector('.df-headmeta'));
+  const first = doc.querySelector('.am-panel');
+  const stages = first.querySelector('.df-stages');
+  if (stages) head.append(stages);
+  const decision = margin.querySelector('.df-decision');
+  const h3 = first.querySelector('.am-md h3');
+  // 没有待拍板也没有已拍板的事项时不搬，页边栏这一块因 :empty 隐藏
+  if (h3 && first.querySelector('fieldset.am-ask, .am-md h3 ~ ul')) {
+    const rest = [];
+    for (let n = h3.nextElementSibling; n; n = n.nextElementSibling) rest.push(n);
+    decision.append(h3, ...rest, ...first.querySelectorAll('fieldset.am-ask'));
+  }
+  // 待拍板事项默认选中推荐项：没改的就按推荐批准
+  for (const ask of decision.querySelectorAll('fieldset.am-ask')) {
+    const recommended = ask.querySelector('input[data-suggested]');
+    if (recommended && !ask.querySelector(':checked')) recommended.checked = true;
+    // 窄窗口里收成一行，点「改选」展开；没有选中项的一开始就展开
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'df-ask-edit';
+    const flip = (open) => { ask.toggleAttribute('data-open', open); edit.textContent = open ? '收起' : '改选'; edit.setAttribute('aria-expanded', String(open)); };
+    edit.addEventListener('click', () => flip(!ask.hasAttribute('data-open')));
+    ask.append(edit);
+    flip(!ask.querySelector(':checked'));
+  }
+  first.classList.add('df-moved');
+  head.after(nav);
+  const SHORT = { 方案要点与影响范围: '要点', 验收矩阵: '验收', 规范增量: '规范', 任务与依赖: '任务', 被审文件与内容哈希: '文件' };
+  const panels = [...doc.querySelectorAll('.am-panel[id]')].filter((p) => !p.classList.contains('df-moved'));
+  const links = panels.map((p) => {
+    const h2 = p.querySelector('h2');
+    const name = ((h2.firstChild || {}).textContent || '').trim();
+    const full = ((p.querySelector('.am-panel-id:not(.df-noid)') || {}).textContent || '').trim() + ' ' + h2.textContent.trim();
+    const a = document.createElement('a');
+    a.href = '#' + p.id;
+    a.textContent = SHORT[name] || name;
+    a.title = full.trim();
+    a.setAttribute('aria-label', full.trim());
+    if (/与上次批准相同/.test(h2.textContent)) a.dataset.same = '';
+    // 折叠的面板先展开再跳过去
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (p.classList.contains('df-closed')) p.querySelector('.am-panel-head').click();
+      p.scrollIntoView({ block: 'start' });
+      history.replaceState(null, '', '#' + p.id);
+    });
+    nav.append(a);
+    return a;
+  });
+  // 当前面板：标题已经滚过导航下沿的最后一个；导航跟着把当前项滚进视野
+  let queued = false;
+  const mark = () => {
+    queued = false;
+    const line = nav.getBoundingClientRect().bottom + 24;
+    let cur = 0;
+    panels.forEach((p, i) => { if (p.getBoundingClientRect().top <= line) cur = i; });
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) cur = panels.length - 1;
+    links.forEach((a, i) => {
+      const on = i === cur;
+      if (on && a.getAttribute('aria-current') !== 'true') nav.scrollTo({ left: a.offsetLeft - 40 });
+      a.setAttribute('aria-current', String(on));
+    });
+  };
+  addEventListener('scroll', () => { if (!queued) { queued = true; setTimeout(mark, 60); } }, { passive: true });
+  mark();
+})();
+</script>`;
 
 const BAR_SCRIPT = `<script>
 (() => {
   const bar = document.querySelector('.df-bar');
   const msg = document.querySelector('.df-msg');
-  const dlg = document.querySelector('.df-dlg');
   const base = location.pathname.replace(/\\/$/, '');
   // 刷新前记下滚动位置和展开的面板，刷新后恢复：折叠脚本在前面已把 A–E 收起
   const viewKey = 'df-view:' + base;
@@ -177,12 +244,12 @@ const BAR_SCRIPT = `<script>
       requestAnimationFrame(() => scrollTo(0, view.y));
     }
   } catch { /* 记录损坏：按默认折叠显示 */ }
+  const say = (text, err) => { if (err) msg.dataset.tone = 'err'; else delete msg.dataset.tone; msg.textContent = text; };
   const post = async (action, body, done) => {
     const btns = [...document.querySelectorAll('button[data-df]')];
-    const fail = (text) => { btns.forEach((x) => { x.disabled = false; }); msg.dataset.tone = 'err'; msg.textContent = text; };
+    const fail = (text) => { btns.forEach((x) => { x.disabled = false; }); say(text, true); };
     btns.forEach((x) => { x.disabled = true; });
-    delete msg.dataset.tone;
-    msg.textContent = '处理中…';
+    say('处理中…');
     try {
       const r = await fetch(base + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const j = await r.json();
@@ -190,20 +257,20 @@ const BAR_SCRIPT = `<script>
       done ? done() : reload();
     } catch { fail('审查台没有响应：tenon review 还在运行吗？'); }
   };
-  // 不定时整页刷新：后台查状态，变了只提示，人点了才刷新
+  // 不定时整页刷新：后台查状态，变了只在顶栏提示，人点了才刷新
   const tip = document.querySelector('.df-new');
   const wait = document.querySelector('.df-wait');
   tip.addEventListener('click', () => {
-    // 有没发送的批注或对话框开着时不刷新：刷新会打断人正在写的东西
-    if (dlg.open || document.documentElement.dataset.dfHold) { msg.dataset.tone = 'err'; msg.textContent = '先发送或删除没发送的批注、关掉对话框，再刷新'; return; }
+    // 有没发送的批注或批注框开着时不刷新：刷新会打断人正在写的东西
+    if (document.documentElement.dataset.dfHold) return say('先发送或删除没发送的批注、关掉批注框，再刷新', true);
     reload();
   });
   const timer = setInterval(async () => {
     try {
       const j = await (await fetch(base + '/state')).json();
-      if (wait && j.waiting !== wait.hasAttribute('data-on')) {
+      if (j.waiting !== wait.hasAttribute('data-on')) {
         if (j.waiting) wait.dataset.on = ''; else delete wait.dataset.on;
-        wait.textContent = j.waiting ? 'Agent 正在等待' : '没有 Agent 在等待：批注会在它下次运行 tenon wait 时送达';
+        wait.textContent = j.waiting ? 'Agent 正在等待' : '没有 Agent 在等待';
       }
       if (j.v !== bar.dataset.v) { tip.hidden = false; clearInterval(timer); }
     } catch { /* 审查台停了：不提示 */ }
@@ -212,9 +279,9 @@ const BAR_SCRIPT = `<script>
     const b = e.target.closest && e.target.closest('[data-df]');
     if (!b) return;
     const a = b.dataset.df;
-    // 待拍板事项按顺序提交选中项的序号；没选的用建议项
-    if (a === 'approve' && Number(document.documentElement.dataset.dfNotes || 0) > 0) { msg.dataset.tone = 'err'; msg.textContent = '还有没发送的批注：先发送或删除，再批准'; return; }
-    if (a === 'approve') post('approve', { hash: b.dataset.hash, answers: [...document.querySelector('.am-panel').querySelectorAll('fieldset.am-ask')].map((f) => {
+    if (a === 'approve' && Number(document.documentElement.dataset.dfNotes || 0) > 0) return say('还有没发送的批注：先发送或删除，再批准', true);
+    // 待拍板事项按顺序提交选中项的序号；没选的用推荐项
+    if (a === 'approve') post('approve', { hash: b.dataset.hash, answers: [...document.querySelectorAll('.df-decision fieldset.am-ask')].map((f) => {
       const inputs = [...f.querySelectorAll('input')];
       const i = inputs.findIndex((x) => x.checked);
       return i >= 0 ? i : inputs.findIndex((x) => x.hasAttribute('data-suggested'));
@@ -222,127 +289,14 @@ const BAR_SCRIPT = `<script>
     // 不用浏览器原生确认框：内嵌浏览器会屏蔽它，点了没有反应。改为同一个按钮点两次
     if (a === 'archive') {
       if (b.dataset.armed) post('archive', {}, () => { location.href = bar.dataset.home; });
-      else { b.dataset.armed = '1'; b.textContent = '再点一次确认归档'; msg.textContent = '归档即认可验收矩阵里的全部证据：会先运行 project.yaml 的检查，通过后把规范增量合并进 specs/，变更目录移到 archive'; }
+      else { b.dataset.armed = '1'; b.textContent = '再点一次确认归档'; say('归档即认可验收矩阵里的全部证据：会先运行 project.yaml 的检查，通过后把规范增量合并进 specs/，变更目录移到 archive'); }
     }
   });
 })();
 </script>`;
 
-// 左侧目录：读每个面板的字母和标题生成链接，标题括号里的状态（如「与上次批准相同」）放第二行
-const TOC_SCRIPT = `<script>
-(() => {
-  const root = document.documentElement;
-  const bar = document.querySelector('.df-bar');
-  const toc = document.querySelector('.df-toc');
-  const toggle = toc.querySelector('button');
-  const tocLinks = toc.querySelector('.df-toc-links');
-  const tocPopovers = [];
-  const hideTocPopovers = () => tocPopovers.forEach((popover) => {
-    if (popover.matches(':popover-open')) popover.hidePopover();
-  });
-  const expandToc = (expanded) => {
-    toc.dataset.expanded = String(expanded);
-    toggle.setAttribute('aria-expanded', String(expanded));
-    toggle.setAttribute('aria-label', expanded ? '收起审查目录' : '展开审查目录');
-    toggle.title = expanded ? '收起审查目录' : '展开审查目录';
-    if (expanded) hideTocPopovers();
-  };
-  toggle.addEventListener('click', () => expandToc(toc.dataset.expanded !== 'true'));
-  toc.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && toc.dataset.expanded === 'true') {
-      expandToc(false);
-      toggle.focus();
-    }
-  });
-  const approvalPanel = document.createElement('aside');
-  approvalPanel.className = 'df-approval-panel';
-  approvalPanel.setAttribute('aria-label', '批准信息');
-  const approvalHeading = document.createElement('h2');
-  approvalHeading.textContent = '批准信息';
-  approvalPanel.append(approvalHeading, bar.querySelector('.df-meta'), bar.querySelector('.df-actions'), bar.querySelector('.df-msg'), bar.querySelector('.df-wait'), bar.querySelector('.df-approval-history'));
-  document.body.prepend(bar, toc, approvalPanel);
-  const barH = () => bar.offsetHeight;
-  const setH = () => root.style.setProperty('--df-bar-h', barH() + 'px');
-  const title = document.querySelector('.am-head h1');
-  bar.querySelector('.df-title').prepend(title);
-  const first = document.querySelector('.am-panel');
-  first.querySelector('.am-table-wrap')?.classList.add('df-stages');
-  const asks = first.querySelectorAll('fieldset.am-ask');
-  if (asks.length) {
-    const heading = first.querySelector('.am-md h3');
-    const card = document.createElement('section');
-    card.className = 'df-decision';
-    asks[0].before(card);
-    card.append(heading, ...asks);
-    for (const ask of asks) {
-      const recommended = ask.querySelector('input[data-suggested]');
-      if (recommended && !ask.querySelector(':checked')) recommended.checked = true;
-    }
-  }
-  setH();
-  new ResizeObserver(setH).observe(bar);
-  const panels = [...document.querySelectorAll('.am-panel[id]')];
-  const links = panels.map((p) => {
-    const letter = (p.querySelector('.am-panel-id') || {}).textContent || '';
-    const full = ((p.querySelector('h2') || {}).textContent || '').trim();
-    const m = /^(.*?)（(.*)）$/.exec(full);
-    const a = document.createElement('a');
-    a.href = '#' + p.id;
-    const t = document.createElement('span');
-    t.textContent = (/^[A-E]$/.test(letter.trim()) ? letter.trim() + ' ' : '') + (m ? m[1] : full);
-    a.setAttribute('aria-label', t.textContent + (m ? '，' + m[2] : ''));
-    a.append(t);
-    if (m) { const s = document.createElement('small'); s.textContent = m[2]; a.append(s); }
-    const popover = document.createElement('div');
-    popover.className = 'df-toc-popover';
-    popover.setAttribute('popover', 'manual');
-    popover.id = 'df-toc-popover-' + p.id;
-    popover.setAttribute('role', 'tooltip');
-    popover.textContent = a.getAttribute('aria-label');
-    a.setAttribute('aria-describedby', popover.id);
-    const showTitle = () => {
-      if (toc.dataset.expanded === 'true') return;
-      hideTocPopovers();
-      const rect = a.getBoundingClientRect();
-      popover.style.left = String(rect.right + 12) + 'px';
-      popover.style.top = String(rect.top + rect.height / 2) + 'px';
-      popover.showPopover();
-    };
-    const hideTitle = () => {
-      if (popover.matches(':popover-open')) popover.hidePopover();
-    };
-    a.addEventListener('mouseenter', showTitle);
-    a.addEventListener('mouseleave', hideTitle);
-    a.addEventListener('focus', showTitle);
-    a.addEventListener('blur', hideTitle);
-    tocPopovers.push(popover);
-    document.body.append(popover);
-    // 折叠的面板先展开再跳过去
-    a.addEventListener('click', (e) => {
-      e.preventDefault();
-      if (p.classList.contains('df-closed')) p.querySelector('.am-panel-head').click();
-      p.scrollIntoView({ block: 'start' });
-      history.replaceState(null, '', '#' + p.id);
-    });
-    tocLinks.append(a);
-    return a;
-  });
-  // 当前面板：标题已经滚过操作栏下沿的最后一个
-  let queued = false;
-  const mark = () => {
-    queued = false;
-    let cur = 0;
-    panels.forEach((p, i) => { if (p.getBoundingClientRect().top <= barH() + 24) cur = i; });
-    // 滚到底时最后几个面板的标题到不了顶部：直接标最后一个
-    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) cur = panels.length - 1;
-    links.forEach((a, i) => a.setAttribute('aria-current', String(i === cur)));
-  };
-  addEventListener('scroll', () => { if (!queued) { queued = true; setTimeout(mark, 60); } }, { passive: true });
-  mark();
-})();
-</script>`;
-
-// 选中文字批注：只在审查台注入。所有人写的文字都用 textContent 显示，不拼进 HTML
+// 选中文字批注：只在审查台注入。批注列在页边栏，正文里用红线标出原文，悬停批注时画引线连回原文。
+// 所有人写的文字都用 textContent 显示，不拼进 HTML
 const FEEDBACK_SCRIPT = `<script>
 (() => {
   const root = document.documentElement;
@@ -365,20 +319,127 @@ const FEEDBACK_SCRIPT = `<script>
     return text + '…';
   };
   const note = document.querySelector('.df-note');
-  const list = document.querySelector('.df-fbl');
-  const open = document.querySelector('[data-fb=list]');
+  const box = document.querySelector('.df-notes');
+  const list = box.querySelector('ol');
+  const count = box.querySelector('h2 small');
+  const send = document.querySelector('[data-fb=send]');
+  const msg = document.querySelector('.df-msg');
   const wait = document.querySelector('.df-wait');
-  let draft = null;
-  let anchor = null;
+  const leader = document.querySelector('.df-leader');
+  const doc = document.querySelector('.am-doc');
+  const say = (text, err) => { if (err) msg.dataset.tone = 'err'; else delete msg.dataset.tone; msg.textContent = text; };
+  // 在正文里找回引用的原文：空白压成一个空格后逐字比对（引用本身也是这样压过的）
+  let text = null;
+  let map = [];
+  const locate = (quote) => {
+    const q = quote.replace(/…$/, '');
+    if (!q) return null;
+    if (text === null) {
+      text = '';
+      const walker = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        for (let i = 0; i < n.data.length; i++) {
+          const space = /\\s/.test(n.data[i]);
+          if (space && (!text || text.endsWith(' '))) continue;
+          text += space ? ' ' : n.data[i];
+          map.push([n, i]);
+        }
+      }
+    }
+    const at = text.indexOf(q);
+    if (at < 0) return null;
+    const range = document.createRange();
+    range.setStart(map[at][0], map[at][1]);
+    range.setEnd(map[at + q.length - 1][0], map[at + q.length - 1][1] + 1);
+    return range;
+  };
+  let ranges = [];
+  let active = null;
+  const hide = () => {
+    delete leader.dataset.on;
+    if (active) delete active.dataset.on;
+    active = null;
+    CSS.highlights?.delete('df-marked-on');
+  };
+  // 引线：从页边批注的左沿画到正文里那段原文的末尾；窄窗口不画
+  const draw = (li) => {
+    hide();
+    active = li;
+    li.dataset.on = '';
+    const range = ranges[Number(li.dataset.i)];
+    if (!range) return;
+    CSS.highlights?.set('df-marked-on', new Highlight(range));
+    if (innerWidth < 1100) return;
+    const end = [...range.getClientRects()].filter((r) => r.width).at(-1);
+    const card = li.getBoundingClientRect();
+    if (!end || end.bottom < bar.getBoundingClientRect().bottom || end.top > innerHeight) return;
+    // 直角引线：卡片 → 纸与页边栏之间的空隙 → 原文所在行的高度 → 停在纸的右边白里，原文本身由加深的红底标出。
+    // 引线不进正文：校样上红线划字是删除，划在字下又像下划线
+    const sheet = document.querySelector('.am-doc').getBoundingClientRect();
+    const gx = Math.round((sheet.right + card.left) / 2);
+    const y1 = Math.round(card.top + 20);
+    const x2 = Math.round(sheet.right - 20);
+    const gy = Math.round((end.top + end.bottom) / 2);
+    leader.querySelector('path').setAttribute('d', 'M' + card.left + ' ' + y1 + 'H' + gx + 'V' + gy + 'H' + x2);
+    leader.querySelector('circle').setAttribute('cx', String(x2));
+    leader.querySelector('circle').setAttribute('cy', String(gy));
+    leader.dataset.on = '';
+  };
   const sync = () => {
     const n = load().length;
     root.dataset.dfNotes = String(n);
-    if (n || note.matches(':popover-open') || list.open) root.dataset.dfHold = '1'; else delete root.dataset.dfHold;
-    open.hidden = !n;
-    open.textContent = '发送批注（' + n + ' 条）';
+    if (n || note.matches(':popover-open')) root.dataset.dfHold = '1'; else delete root.dataset.dfHold;
+    send.hidden = !n;
+    send.textContent = '发送 ' + n + ' 条批注';
+    count.textContent = n ? n + ' 条未发送' : '';
   };
-  const panelOf = (node) => { const el = node && (node.nodeType === 1 ? node : node.parentElement); return el && el.closest('.am-panel'); };
-  const label = (panel) => [panel.querySelector('.am-panel-id'), panel.querySelector('h2')].filter(Boolean).map((x) => x.textContent.trim()).join(' ');
+  const render = () => {
+    hide();
+    const items = load();
+    list.replaceChildren(...items.map((it, i) => {
+      const li = document.createElement('li');
+      li.tabIndex = 0;
+      li.dataset.i = String(i);
+      const where = document.createElement('small'); where.textContent = it.panel || '正文';
+      const quote = document.createElement('q'); quote.textContent = it.quote;
+      const body = document.createElement('p'); body.textContent = it.note;
+      const del = document.createElement('button'); del.type = 'button'; del.dataset.fb = 'del'; del.dataset.i = String(i); del.textContent = '删除';
+      del.setAttribute('aria-label', '删除这条批注');
+      li.append(where, quote, body, del);
+      return li;
+    }));
+    ranges = items.map((it) => locate(it.quote));
+    if (CSS.highlights) CSS.highlights.set('df-marked', new Highlight(...ranges.filter(Boolean)));
+    sync();
+  };
+  list.addEventListener('pointerover', (e) => { const li = e.target.closest('li'); if (li && li !== active) draw(li); });
+  list.addEventListener('pointerleave', () => { if (!list.contains(document.activeElement)) hide(); });
+  list.addEventListener('focusin', (e) => { const li = e.target.closest('li'); if (li) draw(li); });
+  list.addEventListener('focusout', (e) => { if (!list.contains(e.relatedTarget)) hide(); });
+  addEventListener('scroll', () => { if (active) draw(active); }, { capture: true, passive: true });
+  addEventListener('resize', () => { if (active) draw(active); });
+  // 点批注：跳回正文里的原文（在折叠的面板里就先展开）
+  const jump = (li) => {
+    const range = ranges[Number(li.dataset.i)];
+    if (!range) return say('正文里找不到这段原文：可能跨了多段，或者被审文件已经改过', true);
+    const el = range.startContainer.parentElement;
+    const panel = el.closest('.am-panel.df-closed');
+    if (panel) panel.querySelector('.am-panel-head').click();
+    el.scrollIntoView({ block: 'center' });
+    requestAnimationFrame(() => draw(li));
+  };
+  list.addEventListener('click', (e) => { const li = e.target.closest('li'); if (li && !e.target.closest('button')) jump(li); });
+  list.addEventListener('keydown', (e) => { const li = e.target.closest('li'); if (li && e.target === li && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); jump(li); } });
+  // 写批注：选中正文或待拍板事项里的文字，弹出批注框
+  let draft = null;
+  let anchor = null;
+  const elementOf = (node) => node && (node.nodeType === 1 ? node : node.parentElement);
+  const where = (node) => {
+    const el = elementOf(node);
+    const panel = el && el.closest('.am-panel');
+    if (panel) return [panel.querySelector('.am-panel-id:not(.df-noid)'), panel.querySelector('h2')].filter(Boolean).map((x) => x.textContent.trim()).join(' ');
+    return el && el.closest('.df-decision') ? '待拍板事项' : '标题';
+  };
   const position = () => {
     if (!anchor || !note.matches(':popover-open')) return;
     const r = anchor.getBoundingClientRect();
@@ -392,17 +453,14 @@ const FEEDBACK_SCRIPT = `<script>
     note.style.top = Math.max(top + 8, Math.min(top + height - note.offsetHeight - 8, above >= top + 8 ? above : r.bottom + 12)) + 'px';
   };
   const place = () => {
-    if (list.open || note.contains(document.activeElement)) return;
+    if (note.contains(document.activeElement)) return;
     const sel = getSelection();
-    const text = sel && sel.rangeCount ? sel.toString().replace(/\\s+/g, ' ').trim() : '';
-    if (!text) { note.hidePopover(); return; }
+    const quote = sel && sel.rangeCount ? sel.toString().replace(/\\s+/g, ' ').trim() : '';
+    if (!quote) return;
     const range = sel.getRangeAt(0);
-    const elementOf = (node) => node.nodeType === 1 ? node : node.parentElement;
-    if ([range.startContainer, range.endContainer].some((node) => elementOf(node)?.closest('.df-note,.df-dlg,input,textarea,select,[contenteditable]'))) return;
-    const start = panelOf(range.startContainer);
-    const end = panelOf(range.endContainer);
-    const panels = [...new Set([start, end].filter(Boolean))];
-    draft = { panel: cut(panels.map(label).join(' → '), 200), quote: cut(text, 400) };
+    const ends = [range.startContainer, range.endContainer].map(elementOf);
+    if (ends.some((el) => !el || !el.closest('.am-doc,.df-decision') || el.closest('.df-note,.df-toc,input,textarea,select,button,[contenteditable]'))) return;
+    draft = { panel: cut([...new Set([range.startContainer, range.endContainer].map(where))].join(' → '), 200), quote: cut(quote, 400) };
     anchor = range.cloneRange();
     note.querySelector('blockquote').textContent = draft.quote;
     note.querySelector('textarea').value = '';
@@ -417,28 +475,15 @@ const FEEDBACK_SCRIPT = `<script>
     if (!note.matches(':popover-open')) { CSS.highlights?.delete('df-quote'); anchor = null; }
     sync();
   });
-  list.addEventListener('close', sync);
-  document.addEventListener('pointerup', (e) => {
-    if (!e.target.closest('.df-note,.df-dlg')) setTimeout(place, 0);
-  });
+  note.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); note.querySelector('[data-fb=note-save]').click(); } });
+  document.addEventListener('pointerup', (e) => { if (!e.target.closest('.df-note,.df-notes')) setTimeout(place, 0); });
   document.addEventListener('keyup', (e) => { if (e.key === 'Shift') place(); });
   addEventListener('scroll', position, { capture: true, passive: true });
   addEventListener('resize', position);
   new ResizeObserver(position).observe(note);
   window.visualViewport?.addEventListener('resize', position);
   window.visualViewport?.addEventListener('scroll', position);
-  const err = (box, t) => { box.querySelector('.df-err').textContent = t; };
-  const renderList = () => {
-    const ol = list.querySelector('ol');
-    ol.replaceChildren(...load().map((it, i) => {
-      const li = document.createElement('li');
-      const small = document.createElement('small'); small.textContent = it.panel + ' · 「' + it.quote + '」';
-      const p = document.createElement('p'); p.textContent = it.note;
-      const del = document.createElement('button'); del.type = 'button'; del.dataset.fb = 'del'; del.dataset.i = String(i); del.textContent = '删除';
-      li.append(small, p, del);
-      return li;
-    }));
-  };
+  const err = (t) => { note.querySelector('.df-err').textContent = t; };
   document.addEventListener('click', async (e) => {
     const b = e.target.closest && e.target.closest('[data-fb]');
     if (!b) return;
@@ -446,14 +491,21 @@ const FEEDBACK_SCRIPT = `<script>
     if (a === 'note-cancel') { note.hidePopover(); sync(); }
     if (a === 'note-save') {
       const text = note.querySelector('textarea').value.trim();
-      if (!text) return err(note, '写点意见再保存');
-      if (bytes(text) > 2000) return err(note, '意见超过 2000 字节，请精简');
+      if (!text) return err('写点意见再保存');
+      if (bytes(text) > 2000) return err('意见超过 2000 字节，请精简');
       save([...load(), { ...draft, note: text }]);
-      note.hidePopover(); getSelection().removeAllRanges(); sync();
+      note.hidePopover(); getSelection().removeAllRanges(); render();
+      // 宽窗口：页边栏滚到新批注，引线连回原文停一会儿；窄窗口不跳走，只在底栏提示
+      const li = list.lastElementChild;
+      if (innerWidth >= 1100) {
+        // 签字区粘在页边栏底部，会盖住刚滚到底部的卡片，所以按签字区上沿对齐
+        const over = li.getBoundingClientRect().bottom - document.querySelector('.df-sign').getBoundingClientRect().top + 12;
+        if (over > 0) document.querySelector('.df-margin').scrollBy(0, over);
+        requestAnimationFrame(() => draw(li));
+        setTimeout(() => { if (active === li && !li.matches(':hover,:focus')) hide(); }, 1800);
+      } else say('批注已保存，共 ' + load().length + ' 条未发送');
     }
-    if (a === 'list') { renderList(); err(list, ''); list.showModal(); sync(); }
-    if (a === 'list-close') { list.close(); sync(); }
-    if (a === 'del') { const l = load(); l.splice(Number(b.dataset.i), 1); save(l); renderList(); sync(); if (!l.length) { list.close(); sync(); } }
+    if (a === 'del') { const l = load(); l.splice(Number(b.dataset.i), 1); save(l); render(); }
     if (a === 'send') {
       const items = load();
       if (!items.length) return;
@@ -461,43 +513,58 @@ const FEEDBACK_SCRIPT = `<script>
       try {
         const r = await fetch(base + '/feedback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hash: bar.dataset.hash, items }) });
         const j = await r.json();
-        if (!j.ok) return err(list, j.error + (j.hint ? '（' + j.hint + '）' : ''));
-        save([]); list.close(); sync();
-        const msg = document.querySelector('.df-msg');
-        delete msg.dataset.tone;
-        msg.textContent = j.message;
+        if (!j.ok) return say(j.error + (j.hint ? '（' + j.hint + '）' : ''), true);
+        save([]); render();
+        say(j.message);
         if (j.waiting) wait.dataset.on = ''; else delete wait.dataset.on;
-        wait.textContent = j.waiting ? 'Agent 正在等待' : '没有 Agent 在等待：批注会在它下次运行 tenon wait 时送达';
-      } catch { err(list, '审查台没有响应：tenon review 还在运行吗？'); }
+        wait.textContent = j.waiting ? 'Agent 正在等待' : '没有 Agent 在等待';
+      } catch { say('审查台没有响应：tenon review 还在运行吗？', true); }
       finally { b.disabled = false; }
     }
   });
-  sync();
+  render();
 })();
 </script>`;
 
 function actionBar(root: string, id: string, token: string, hash: string): string {
   const st = deriveStatus(root, id);
-  let action = '';
+  const node = workNode(root, id, st);
+  const meta = loadChangeMeta(root, id);
+  const send = '<button type="button" data-fb="send" hidden>发送批注</button>';
+  let sign: string;
   if (st.status === 'draft' || st.status === 'rebase_required') {
     try {
       prepareApproval(root, id);
-      action = `<div class="df-approval"><button type="button" data-df="approve" data-hash="${esc(hash)}">批准此版本</button></div>`;
+      sign = `${send}<div class="df-stamp"><p class="df-stamp-cap">签字付印 · 签的就是这一版</p><div class="df-sign-ver"><span>批准绑定的版本</span><code title="${esc(hash)}">${esc(hash.slice(7, 19))}</code></div><button type="button" data-df="approve" data-hash="${esc(hash)}">批准此版本</button></div>`;
     } catch (e) {
       if (!(e instanceof DevflowError)) throw e;
-      action = `<span>现在不能批准：${esc(e.message)}${e.hint ? `。${esc(e.hint.replace(/\n/g, '；'))}` : ''}</span>`;
+      sign = `<p>现在不能批准：${esc(e.message)}${e.hint ? `。${esc(e.hint.replace(/\n/g, '；'))}` : ''}</p>${send}`;
     }
-  } else if (st.status === 'ready_to_archive') action = '<button type="button" data-df="archive">验收并归档</button>';
-  if (!action) action = '<span>现在不需要你操作，等 Agent 继续；有新进展时这里会提示刷新</span>';
+  } else {
+    // 已批准：盖章，写明谁在什么时候批准的
+    const last = readEvents(root, id).findLast((e) => e.type === 'approved');
+    const seal = last && last.type === 'approved' ? `<span class="df-seal">已批准<small>${esc(when(last.at))} · ${esc(last.actor)}</small></span>` : '';
+    sign = st.status === 'ready_to_archive'
+      ? `${seal}<p>独立复核已通过，Agent 会自己归档；你也可以现在验收并归档。</p>${send}<button type="button" data-df="archive">验收并归档</button>`
+      : `${seal}<p>现在不需要你操作，等 Agent 继续；有新进展时顶栏会提示刷新。</p>${send}`;
+  }
   const waiting = isWaiting(root, id);
-  const feedback = `<button type="button" data-fb="list" hidden>发送批注</button><span class="df-wait"${waiting ? ' data-on' : ''}>${waiting ? 'Agent 正在等待' : '没有 Agent 在等待：批注会在它下次运行 tenon wait 时送达'}</span>`;
-  const fbDialogs = `<section class="df-note" popover="auto" role="dialog" aria-label="选中文字批注" aria-describedby="df-note-quote"><blockquote id="df-note-quote"></blockquote><textarea maxlength="2000" aria-label="批注内容" placeholder="写下你的批注…"></textarea><p class="df-err" role="alert"></p><menu><button type="button" data-fb="note-cancel">取消</button><button type="button" data-fb="note-save">保存批注</button></menu></section>
-<dialog class="df-dlg df-fbl"><h3>待发送的批注</h3><p>发送后直接交给正在等待的 Agent；没有 Agent 在等待时，留到它下次运行 tenon wait。</p><ol></ol><p class="df-err" role="alert"></p><menu><button type="button" data-fb="list-close">关闭</button><button type="button" data-fb="send">发送</button></menu></dialog>`;
-  return `<style>${sharedStyle}${documentStyle}${workbenchStyle}</style>
-<header class="df-bar" data-home="/${token}/" data-hash="${esc(hash)}" data-v="${changeVersion(root, id)}">${masthead(token)}
-<div class="df-heading"><a href="/${token}/">← 全部变更</a>
-<div class="df-title"><div class="df-meta"><code>${esc(id)}</code><span>${statusLabels[st.status]} · ${esc(st.reason)}</span></div></div>
-<div class="df-actions">${action}${feedback}<button type="button" class="df-new" hidden>有新进展，点此刷新</button></div><span class="df-msg" role="status"></span>${approvalHistory(root, id)}</div></header><nav class="df-toc" aria-label="审查目录" data-expanded="false"><button type="button" class="df-toc-toggle" aria-expanded="false" aria-controls="df-toc-links" aria-label="展开审查目录" title="展开审查目录"><span class="df-toc-icon" aria-hidden="true"></span><span class="df-toc-label">审查目录</span></button><div class="df-toc-links" id="df-toc-links"></div></nav>${fbDialogs}${TOC_SCRIPT}${BAR_SCRIPT}${FEEDBACK_SCRIPT}`;
+  const human = node.human ? ' data-human' : '';
+  const end = `<span class="df-wait"${waiting ? ' data-on' : ''}>${waiting ? 'Agent 正在等待' : '没有 Agent 在等待'}</span><button type="button" class="df-new" hidden>有新进展，点此刷新</button>`;
+  return `<style>${workbenchStyle}</style>
+<header class="df-bar" data-home="/${token}/" data-hash="${esc(hash)}" data-v="${changeVersion(root, id)}">${masthead(token, crumbs(token, meta?.title || id), end)}</header>
+<div class="df-headmeta"><code>${esc(id)}</code><b${human}>${statusLabels[st.status]}</b><span>${esc(st.reason)}</span></div>
+<nav class="df-toc" aria-label="页内导航"></nav>
+<div class="df-desk"><aside class="df-margin" aria-label="审批">
+<section class="df-todo"${human}><h2>${node.human ? caret : ''}要你做什么</h2><p>${esc(todoText(node, meta?.decisions?.length ?? 0))}</p><p class="df-todo-hint">选中正文里的文字就能写批注。</p></section>
+<section class="df-decision" aria-label="拍板事项"></section>
+<section class="df-notes" aria-labelledby="df-notes-h"><h2 id="df-notes-h">批注 <small></small></h2><p class="df-hint">选中正文里的文字就能写批注。发送后交给正在等待的 Agent；没有 Agent 在等待时，留到它下次运行 tenon wait。</p><ol></ol></section>
+<section class="df-sign" aria-label="批准">${sign}<p class="df-msg" role="status"></p></section>
+${approvalHistory(root, id)}
+</aside></div>
+<section class="df-note" popover="auto" role="dialog" aria-labelledby="df-note-h"><h2 id="df-note-h">${caret}写批注</h2><blockquote></blockquote><textarea maxlength="2000" aria-label="批注内容" placeholder="写下你对这段的意见（⌘/Ctrl + Enter 保存）"></textarea><p class="df-err" role="alert"></p><menu><button type="button" data-fb="note-cancel">取消</button><button type="button" data-fb="note-save">保存批注</button></menu></section>
+<svg class="df-leader" aria-hidden="true" focusable="false"><path pathLength="1"/><circle r="3"/></svg>
+${LAYOUT_SCRIPT}${BAR_SCRIPT}${FEEDBACK_SCRIPT}`;
 }
 
 /** 页面提交的选项序号 → 写进批准事件的结论；序号无效或数量对不上时拒绝 */
@@ -507,7 +574,7 @@ function pickDecisions(root: string, id: string, answers: unknown): { question: 
   if (!Array.isArray(answers) || answers.length !== defs.length) throw new DevflowError('待拍板事项与页面不一致，未批准', '刷新页面后重试');
   return defs.map((d, i) => {
     const n = answers[i];
-    if (!Number.isInteger(n) || n < 0 || n >= d.options.length) throw new DevflowError(`还没有选择：${d.question}`, '在页面首屏选好后再批准');
+    if (!Number.isInteger(n) || n < 0 || n >= d.options.length) throw new DevflowError(`还没有选择：${d.question}`, '在页边栏选好后再批准');
     return { question: d.question, answer: d.options[n] };
   });
 }
@@ -605,7 +672,7 @@ export function reviewServer(root: string, token: string, version: string): Serv
         return send(res, 500, post ? 'application/json' : 'text/plain', post ? JSON.stringify({ ok: false, error: '内部错误，详见运行 tenon review 的终端' }) : '内部错误，详见运行 tenon review 的终端');
       }
       if (post) return send(res, 400, 'application/json', JSON.stringify({ ok: false, error: e.message, hint: e.hint }));
-      return send(res, 400, 'text/html', SHELL(token, '无法显示', `<p><a href="/${token}/">← 全部变更</a></p><h1>${esc(e.message)}</h1><pre>${esc(e.hint ?? '')}</pre>`));
+      return send(res, 400, 'text/html', SHELL(token, '无法显示', `<div class="df-error"><p><a href="/${token}/">← 全部变更</a></p><h1>${esc(e.message)}</h1><pre>${esc(e.hint ?? '')}</pre></div>`));
     }
   });
   return server;

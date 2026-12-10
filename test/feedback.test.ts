@@ -144,12 +144,13 @@ test('AC7 审查台选中文字后就地批注，支持跨面板选取；离线�
   const { server, page } = await start(dir);
   try {
     const html = await page();
-    assert.match(html, /\.am-btn--reply,\.am-btn--remark,\.am-btn--remark-clear,\.am-comment,\.am-comment-btn,\.am-reply,\.am-reply-bar[^{]*\{display:none!important\}/);
+    // 渲染器自带的工具栏（回复、标注）、面板评论框都藏起来，只留选中文字批注
+    assert.match(html, /\.am-toolbar,\.am-toc,\.am-comment,\.am-comment-btn,\.am-reply,\.am-reply-bar,\.am-remark-pop,\.am-remark-hover\{display:none!important\}/);
     const fb = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).find((s) => s.includes('df-notes:'))!;
     assert.doesNotMatch(html, /df-panel-note|df-pin|整个面板/);
     assert.match(fb, /addEventListener\('pointerup'/);
     assert.match(fb, /addEventListener\('keyup'/);
-    assert.match(fb, /\[start, end\]\.filter\(Boolean\)/);
+    assert.match(fb, /new Set\(\[range\.startContainer, range\.endContainer\]\.map\(where\)\)\]\.join\(' → '\)/); // 跨面板选取记两头的面板
     assert.match(fb, /note\.showPopover\(\)/);
     assert.match(fb, /CSS\.highlights\.set\('df-quote'/);
   } finally { server.close(); }

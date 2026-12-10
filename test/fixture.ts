@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordAudit } from '../src/audit.ts';
 import { appendEvent, type DevflowEvent } from '../src/core.ts';
 import { init } from '../src/init.ts';
 
@@ -32,6 +33,11 @@ export function makeRepo(): string {
   init(dir);
   commit(dir, 'init', true);
   return dir;
+}
+
+/** 替复核子代理记一次独立复核结论（只对当前代码有效） */
+export function audit(dir: string, id: string, verdict: 'pass' | 'fail' = 'pass'): void {
+  recordAudit(dir, id, { verdict, reviewer: 'test-reviewer', summary: verdict === 'pass' ? '复核通过' : '相邻功能被改坏', findings: verdict === 'pass' ? [] : ['相邻功能被改坏'] });
 }
 
 /** noVerify：跳过 hook，用于准备测试数据 */
