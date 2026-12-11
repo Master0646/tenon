@@ -63,13 +63,17 @@ test('evidence: re-recording identical content is idempotent', () => {
   assert.equal(readFileSync(join(root, `.tenon/changes/${ID}/events.jsonl`), 'utf8'), before);
 });
 
-test('evidence: rejects wrong checks, missing assertion, unknown fields and manual method mismatch', () => {
+test('evidence: rejects missing assertion, unknown fields and manual method mismatch; check is optional and no longer matched', () => {
   const root = ready();
   assert.throws(() => recordEvidence(root, ID, { ...automatic, verify_run: 'run-1' }), /未知证据字段：verify_run/);
-  assert.throws(() => recordEvidence(root, ID, { ...automatic, check: 'unapproved' }), /验收条件指定的 tests/);
   assert.throws(() => recordEvidence(root, ID, { ...automatic, assertion: '' }), /assertion/);
   assert.throws(() => recordEvidence(root, ID, { ...automatic, command: 'touch forbidden' }), /未知证据字段/);
   assert.throws(() => recordEvidence(root, ID, { ...manual, acceptance: 'AC1' }), /方式/);
+  // 检查命令已不再使用：自动证据可以不写 check，写了别的名字也不拒绝
+  const { check: _c, ...noCheck } = automatic;
+  assert.equal(recordEvidence(root, ID, noCheck).check, undefined);
+  assert.equal(recordEvidence(root, ID, { ...automatic, check: 'anything' }).check, 'anything');
+  assert.equal(evidenceMatrix(root, ID)[0].status, 'valid');
 });
 
 test('evidence: code changes keep existing proof but flag it for review at archive', () => {
@@ -143,10 +147,10 @@ test('evidence: approval revision keeps evidence only while the acceptance condi
   assert.equal(evidenceMatrix(root, ID)[1].evidence_id, old.evidence_id);
   assert.equal(deriveStatus(root, ID).tasks.done, 0);
 
-  // 改了检查命令：引用该检查的自动证据作废
+  // 旧项目改了 project.yaml 里的 verify：检查命令已不再使用，自动证据不受影响
   write(root, '.tenon/project.yaml', 'schema_version: 1\nverify:\n  - name: tests\n    run: "true && true"\nexclude: [".env*", "**/*.key"]\nenforce: warn\n');
   reapprove();
-  assert.equal(evidenceMatrix(root, ID)[0].status, 'stale');
+  assert.equal(evidenceMatrix(root, ID)[0].status, 'valid');
 });
 
 test('evidence: copied attachments survive source changes but tampering and deletion invalidate proof', () => {

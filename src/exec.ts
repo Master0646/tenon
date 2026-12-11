@@ -1,4 +1,4 @@
-// 执行阶段：apply --start、task done（§5.3）。项目检查在归档时运行（archive.ts）
+// 执行阶段：apply --start、task done（§5.3）
 import { DevflowError, approvalCycle, changeSchema, doneTasks, implementedTasks, listChanges, sha256, appendEvent, headCommit, readEvents, requireChange, requireInit, worktreeHash, type DevflowEvent } from './core.ts';
 import { evidenceIssues } from './evidence.ts';
 import { deriveStatus, type Status } from './status.ts';

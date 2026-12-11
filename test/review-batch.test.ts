@@ -57,7 +57,7 @@ test('#44 #73 #52 轻量变更：C 面板写明轻量不写设计，验收矩阵
 test('#51 完整变更批准前：验收矩阵只说批准后登记与条数，不列红字缺证据；有设计时 C 面板照常', () => {
   const root = v2();
   const { draft } = buildDraft(root, ID);
-  assert.match(draft, /## 验收矩阵（批准后登记）\n批准后 Agent 实现时逐条登记证据，现在不用看。共 2 条：自动 0 条（归档时运行检查）、人工 2 条/);
+  assert.match(draft, /## 验收矩阵（批准后登记）\n批准后 Agent 实现时逐条登记证据，现在不用看。共 2 条：自动 0 条（测试与断言）、人工 2 条/);
   assert.doesNotMatch(draft, /缺证据/);
   assert.match(draft, /## C 设计（1 节 · 0 张图）/);
   assert.match(draft, /\| ✓ 方案 \| \*\*批准\*\* \| 实现 \| 验证与证据 \| 归档 \|/);

@@ -8,15 +8,10 @@ import { doctor, type Finding } from '../src/doctor.ts';
 import { cli, g, makeRepo, write } from './fixture.ts';
 
 const levelOf = (fs: Finding[], item: string) => fs.find((f) => f.item === item)?.level;
-const setVerify = (dir: string) => {
-  const f = join(dir, '.tenon/project.yaml');
-  writeFileSync(f, readFileSync(f, 'utf8').replace(/^verify: \[\]$/m, 'verify:\n  - name: t\n    run: "true"'));
-};
 
 test('doctor：全部正常时没有 warn / error，CLI 退出码 0', () => {
   const dir = makeRepo();
   installAgents(dir, ['claude', 'codex']);
-  setVerify(dir);
   write(dir, '.tenon/knowledge/pages/readme.md', `---\nschema_version: 1\ntitle: 说明\nverified_commit: "${g(dir, 'rev-parse', '--short', 'HEAD').trim()}"\nsources:\n  - path: docs/readme.md\n---\n# 说明\n`);
   write(dir, '.tenon/knowledge/index.md', '# 知识索引\n\n- [说明](pages/readme.md) — 说明\n');
   const fs = doctor(dir);
@@ -60,11 +55,13 @@ test('doctor：Agent 技能被改动或入口段过期 → warn 并提示 tenon 
   assert.match(doctor(dir).find((x) => x.item === 'Agent 文件（claude）')!.message, /CLAUDE\.md/);
 });
 
-test('doctor：未声明验证命令、未安装 Agent、未忽略 runtime → warn（退出码仍为 0）', () => {
+test('doctor：未安装 Agent、未忽略 runtime → warn（退出码仍为 0）；新项目的 project.yaml 没有 verify，旧项目留着 verify → warn 提示删掉', () => {
   const dir = makeRepo();
   writeFileSync(join(dir, '.gitignore'), '');
   const fs = doctor(dir);
-  assert.equal(levelOf(fs, 'project.yaml'), 'warn');
+  assert.equal(levelOf(fs, 'project.yaml'), 'ok');
+  writeFileSync(join(dir, '.tenon/project.yaml'), 'schema_version: 1\nverify:\n  - name: unit\n    run: "true"\nexclude: []\nenforce: warn\n');
+  assert.equal(levelOf(doctor(dir), 'project.yaml'), 'warn');
   assert.equal(levelOf(fs, 'Agent 文件'), 'warn');
   assert.equal(levelOf(fs, '.gitignore'), 'warn');
   assert.equal(cli(dir, 'doctor').status, 0);

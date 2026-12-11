@@ -6,10 +6,6 @@ import { dfOf, changeRel, git, repoFiles, requirementList, requirementProblem, r
 import { mergeSpec, parseDelta } from './spec.ts';
 
 const EX_PROJECT = `schema_version: 1
-verify:
-  - name: backend-test
-    run: mvn -q test
-    cwd: backend
 exclude: [".env*"]
 enforce: warn`;
 
@@ -74,17 +70,7 @@ export function validateProject(root: string): Issue[] {
   }
   if (!isObj(p)) return (err('顶层必须是对象'), issues);
   if (p.schema_version !== 1) err('schema_version 必须为 1');
-  if (!Array.isArray(p.verify)) err('verify 必须是数组（可以为空）');
-  else {
-    const names = new Set<string>();
-    p.verify.forEach((v: any, i: number) => {
-      if (!isObj(v) || !isStr(v.name) || !isStr(v.run)) err(`verify[${i}] 必须有 name 和 run`);
-      else if (v.cwd !== undefined && !isStr(v.cwd)) err(`verify[${i}].cwd 必须是字符串`);
-      else if (v.inputs !== undefined && !isStrList(v.inputs)) err(`verify[${i}].inputs 必须是字符串数组`);
-      else if (names.has(v.name)) err(`verify[${i}].name 重复：${v.name}`);
-      else names.add(v.name);
-    });
-  }
+  // verify（归档时运行的检查命令）已不再使用：旧项目留着也不报错，tenon doctor 提示可以删掉
   if (p.exclude !== undefined && !isStrList(p.exclude)) err('exclude 必须是字符串数组');
   if (p.evidence !== undefined && (!isObj(p.evidence) || !isStrList(p.evidence.shared_paths))) err('evidence.shared_paths 必须是字符串数组');
   if (isObj(p.evidence) && p.evidence.shared_paths !== undefined) for (const path of p.evidence.shared_paths) {
@@ -212,8 +198,6 @@ export function validateChange(root: string, id: string, complete: boolean): Iss
     if (complete && !t.tasks.length) err('tasks.yaml', 'tasks 不能为空', ht);
     if (isObj(m) && t.schema_version !== m.schema_version) err('tasks.yaml', 'tasks 与 change 的 schema_version 必须一致');
     const acceptanceIds = new Set<string>();
-    const project = loadYaml(root, `${dfOf(root)}/project.yaml`, issues, '检查 verify 配置');
-    const checks = isObj(project) && Array.isArray(project.verify) ? project.verify.map((v: any) => v.name) : [];
     const ids = new Set<string>();
     t.tasks.forEach((x: any, i: number) => {
       if (!isObj(x) || !isStr(x.id) || !/^[A-Za-z][\w-]*$/.test(x.id)) return err('tasks.yaml', `tasks[${i}].id 必须是字母开头的标识，如 T1`, ht);
@@ -237,7 +221,6 @@ export function validateChange(root: string, id: string, complete: boolean): Iss
           if (!isObj(a) || !isStr(a.id) || !/^[A-Za-z][\w-]*$/.test(a.id) || !isStr(a.text) || !['automated', 'manual'].includes(a.method)) { err('tasks.yaml', `${x.id} 验收条件需要 id/text/method`); continue; }
           if (acceptanceIds.has(a.id)) err('tasks.yaml', `验收编号重复：${a.id}`);
           acceptanceIds.add(a.id);
-          if (a.method === 'automated' && !checks.includes(a.check)) err('tasks.yaml', `${a.id}.check 不在 project.verify 中`);
         }
       }
       if ('status' in x || 'done' in x) err('tasks.yaml', `${x.id} 不能包含进度字段：进度由 tenon task done 记录在事件日志`);

@@ -182,8 +182,9 @@ test('AC8 防线文件缺失或不一致时 doctor 报 warn 并提示 tenon upda
   rmSync(join(dir, '.claude/settings.json'));
   assert.equal(item('claude').level, 'warn');
 
-  // 没声明验证命令的修复提示里是真实的数据目录，不是没展开的模板
-  assert.match(doctor(dir).find((x) => x.item === 'project.yaml')!.hint!, /^在 \.tenon\/project\.yaml/);
+  // 旧项目还留着 verify：修复提示里是真实的数据目录，不是没展开的模板
+  write(dir, '.tenon/project.yaml', 'schema_version: 1\nverify: []\nexclude: []\nenforce: warn\n');
+  assert.match(doctor(dir).find((x) => x.item === 'project.yaml')!.hint!, /^可以从 \.tenon\/project\.yaml 删掉 verify/);
 });
 
 test('AC9 README 与使用手册写明 Codex 钩子防线、需要信任项目并确认钩子', () => {

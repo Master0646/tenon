@@ -259,7 +259,7 @@ export function buildDraft(root: string, id: string): { draft: string; hash: str
   if (lite) panels.push('## 验收方式\n轻量变更不逐条登记证据：D 面板里的验收条件由 Agent 实现时自测，再由独立复核者逐条核对，复核通过才能归档。');
   else if (!matrix.length) panels.push('## 验收矩阵\n这个变更没有需要登记证据的验收条件。');
   // 批准前还没开工，缺证据是必然的：只说之后怎么登记，不列一片「缺证据」
-  else if (!settled && !valid) panels.push(`## 验收矩阵（批准后登记）\n批准后 Agent 实现时逐条登记证据，现在不用看。共 ${matrix.length} 条：自动 ${auto} 条（归档时运行检查）、人工 ${matrix.length - auto} 条（Agent 实际操作后记录观察）；条件原文见 D 面板。`);
+  else if (!settled && !valid) panels.push(`## 验收矩阵（批准后登记）\n批准后 Agent 实现时逐条登记证据，现在不用看。共 ${matrix.length} 条：自动 ${auto} 条（测试与断言）、人工 ${matrix.length - auto} 条（Agent 实际操作后记录观察），都由独立复核者核对；条件原文见 D 面板。`);
   else panels.push(`## 验收矩阵\n证据齐全 ${valid}/${matrix.length}${changedAfter ? `，其中 ${changedAfter} 条记录后代码有改动` : ''}。人工证据不单独确认：归档即认可下表全部内容，请在归档前逐条核对依据\n\n| 验收条件 | 状态 | 依据 | 说明 |\n| --- | --- | --- | --- |\n${matrix.map((e) => `| ${cell(e.task + ' / ' + e.acceptance + ' ' + e.text)} | ${e.status === 'valid' && e.code_changed ? '待复核' : MATRIX_STATUS[e.status]} | ${cell(e.basis ?? (e.method === 'manual' ? '人工' : '自动'))} | ${cell(e.reason ?? '')} |`).join('\n')}`);
 
   const proposal = read(`${base}/proposal.md`);
@@ -290,17 +290,9 @@ export function buildDraft(root: string, id: string): { draft: string; hash: str
   const accCount = tasks.reduce((n, t) => n + (t.acceptance?.length ?? 0), 0);
   panels.push(`## D 任务与依赖（${tasks.length} 个任务 · ${accCount} 条验收${same('tasks.yaml')}）\n${tasks.length ? `${cards.join('\n\n')}\n\n\`\`\`flow LR\n${edges.join('\n')}\n\`\`\`` : '（无任务）'}`);
 
-  // 被审文件与哈希：人批准的就是这些文件的这份内容；project.yaml 只显示哈希看不出内容，单列验证命令
+  // 被审文件与哈希：人批准的就是这些文件的这份内容
   const files = reviewedFiles(root, id);
-  let verify: { name?: unknown; run?: unknown; cwd?: unknown }[] = [];
-  try {
-    const p = parse(read(`${dfOf(root)}/project.yaml`));
-    if (Array.isArray(p?.verify)) verify = p.verify.filter((v: unknown) => v && typeof v === 'object');
-  } catch { /* 格式错误已由 validate 报告 */ }
-  const verifyTable = verify.length
-    ? `检查命令（\`${dfOf(root)}/project.yaml\` 的 verify，归档时运行，全部通过才能归档）：\n\n| name | run | cwd |\n| --- | --- | --- |\n${verify.map((v) => `| ${cell(String(v.name ?? ''))} | \`${String(v.run ?? '').replace(/[`|\n]/g, ' ')}\` | ${cell(String(v.cwd ?? '.'))} |`).join('\n')}`
-    : `未声明检查命令（\`${dfOf(root)}/project.yaml\` 的 verify 为空）：归档时不运行任何检查。`;
-  panels.push(`## E 被审文件与内容哈希（${files.length} 个文件）\n${verifyTable}\n\n批准时绑定的哈希：\`${hash}\`\n\n| 文件 | 内容 sha256 |\n| --- | --- |\n${files.map((f) => `| \`${f}\` | \`${sha256(readFileSync(join(root, f))).slice(7, 19)}…\` |`).join('\n')}\n\n批准方式二选一。哈希与本页不一致时都会拒绝批准：\n\n- 审查台：在你自己的终端运行一次 \`tenon review\`，之后都在浏览器里点「批准此版本」。\n- 终端：复制下面的命令运行。${meta?.decisions?.length ? '待拍板事项按推荐项记录，要选其他项请用审查台。' : ''}\n\n\`\`\`bash\ntenon approve ${id} --hash ${hash.slice(7, 19)}\n\`\`\``);
+  panels.push(`## E 被审文件与内容哈希（${files.length} 个文件）\n批准时绑定的哈希：\`${hash}\`\n\n| 文件 | 内容 sha256 |\n| --- | --- |\n${files.map((f) => `| \`${f}\` | \`${sha256(readFileSync(join(root, f))).slice(7, 19)}…\` |`).join('\n')}\n\n批准方式二选一。哈希与本页不一致时都会拒绝批准：\n\n- 审查台：在你自己的终端运行一次 \`tenon review\`，之后都在浏览器里点「批准此版本」。\n- 终端：复制下面的命令运行。${meta?.decisions?.length ? '待拍板事项按推荐项记录，要选其他项请用审查台。' : ''}\n\n\`\`\`bash\ntenon approve ${id} --hash ${hash.slice(7, 19)}\n\`\`\``);
 
   const title = (meta?.title || id).replace(/\n/g, ' ');
   const draft = `---

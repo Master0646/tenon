@@ -61,18 +61,15 @@ test('init：只装检测到的 Agent；都检测不到时全装并提示；--ag
   assert.equal(existsSync(join(explicit, '.claude/skills')), false);
 });
 
-test('审查页列出归档时运行的检查命令；未声明时写明', () => {
+test('审查页 E 面板不再列检查命令：旧项目 project.yaml 里留着 verify 也不显示、不提', () => {
   const dir = makeRepo();
   writeChange(dir, ID);
-  assert.match(buildDraft(dir, ID).draft, /未声明检查命令.*归档时不运行任何检查/);
+  assert.doesNotMatch(buildDraft(dir, ID).draft, /检查命令|verify/);
   const f = join(dir, '.tenon/project.yaml');
-  write(dir, '.tenon/project.yaml', readFileSync(f, 'utf8').replace(/^verify: \[\]$/m,
-    'verify:\n  - name: backend-test\n    run: mvn -q test\n    cwd: backend\n  - name: lint\n    run: npm run lint'));
+  write(dir, '.tenon/project.yaml', readFileSync(f, 'utf8').replace(/^schema_version: 1$/m, 'schema_version: 1\nverify:\n  - name: backend-test\n    run: mvn -q test'));
   const { draft } = buildDraft(dir, ID);
-  assert.match(draft, /\| backend-test \| `mvn -q test` \| backend \|/);
-  assert.match(draft, /\| lint \| `npm run lint` \| \. \|/);
-  assert.match(draft, /归档时运行，全部通过才能归档/);
-  assert.doesNotMatch(draft, /未声明检查命令/);
+  assert.doesNotMatch(draft, /backend-test|检查命令/);
+  assert.match(draft, /## E 被审文件与内容哈希（\d+ 个文件）\n批准时绑定的哈希/);
 });
 
 test('status --all 列出已归档变更；不带 --all 不变', () => {

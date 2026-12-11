@@ -5,11 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { dfOf, CHANGE_ID, DevflowError, changeDir, codeRoots, git, requireInit } from './core.ts';
 
 const PROJECT_YAML = `schema_version: 1
-# verify：归档时运行的检查命令，全部通过才能归档。本文件由人维护，计入每次批准的哈希。
-verify: []
-#  - name: backend-test
-#    run: mvn -q test
-#    cwd: backend
+# 本文件由人维护，计入每次批准的哈希。
 # 代码不在本仓库时，列出代码所在的 Git 仓库（相对本仓库根）。声明后代码哈希只算这些仓库：
 # 它们的改动会让验证和证据过期，本仓库里的文档改动不会。
 # code_roots: ["../backend", "../frontend"]

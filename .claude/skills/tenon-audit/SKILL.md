@@ -27,10 +27,10 @@ description: 独立复核 Tenon 变更的实现结果：拿需求、验收条件
 2. 读需求，以需求为准，不以实现者的说法为准：`.tenon/changes/<id>/` 下的 proposal、规范增量（`specs/`）、`tasks.yaml` 的验收条件，有 design.md 也读；change.yaml 关联了需求文档时读需求原文。
 3. 看改动：基线是 `.tenon/changes/<id>/events.jsonl` 里最后一条 `approved` 的 `base_commit`。运行 `git diff <base_commit>` 看全部改动，`git status` 找未跟踪的新文件。
 4. 逐项检查，每项都要自己实际运行或操作，不能只读实现者的报告：
-   - **新功能真的可用**：逐条验收条件验证。运行相关测试和 `.tenon/project.yaml` 的检查命令；涉及页面、接口或命令行的，像用户一样操作一遍，入口查功能地图（`.tenon/knowledge/pages/features.md`）。没有浏览器等工具、或环境起不来时，调用接口或读代码核对，并在 summary 写明哪些没能实际操作。
+   - **新功能真的可用**：逐条验收条件验证。运行相关测试（归档时 tenon 不再运行测试，这里是唯一一次独立重跑）；涉及页面、接口或命令行的，像用户一样操作一遍，入口查功能地图（`.tenon/knowledge/pages/features.md`）。没有浏览器等工具、或环境起不来时，调用接口或读代码核对，并在 summary 写明哪些没能实际操作。
    - **相邻功能没坏**：找出改动文件的其他调用方，以及同一页面、同一接口上的其他功能，运行它们的测试或实际操作。proposal「不做什么」里的部分不应被改动；改动超出 change.yaml 的 `affected_paths` 时列为问题。
    - **预期值来自需求**：读新增或修改的测试，核对断言里的预期值来自需求、数据或业务规则，而不是照抄实现里的计算。照抄实现的测试列为问题。修 bug 的任务，确认有"撤掉修复后测试失败"的记录（v2 证据的 `fails_without_fix`，或启动消息里给的输出）；没有就列为问题。
-   - v2 变更另外核对验收矩阵：`tenon resume <id>` 列出的每条证据与你看到的事实一致。
+   - v2 变更另外核对验收矩阵：`tenon resume <id>` 列出的每条证据与你看到的事实一致；自动证据写了日志原文（`log_quote`）的，重跑那个测试，确认这一行确实出现在输出里，对不上列为问题。
 5. 把结论写成 JSON 文件（放在 `.tenon/runtime/` 下），运行 `tenon audit <id> --file <json>`：
 
    ```json

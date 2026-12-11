@@ -149,7 +149,7 @@ test('审查台：人工证据不单独确认，复核通过后人也可以一�
   } finally { server.close(); }
 });
 
-test('审查页首屏说明由 Agent 归档；矩阵在没有证据时也显示，并标出记录后代码改动；审查台归档时检查不通过就不归档', async () => {
+test('审查页首屏说明由 Agent 归档；矩阵在没有证据时也显示，并标出记录后代码改动；审查台归档不运行旧项目留下的检查命令', async () => {
   const dir = v2Repo();
   write(dir, '.tenon/project.yaml', 'schema_version: 1\nverify:\n  - name: unit\n    run: test ! -f fail.flag\nexclude: []\nenforce: warn\n');
   append(dir, '.gitignore', 'fail.flag\n'); // 让开关文件不算代码改动，复核结论不失效
@@ -169,13 +169,10 @@ test('审查页首屏说明由 Agent 归档；矩阵在没有证据时也显示�
     assert.match(draft, /\*\*要你做什么\*\*：现在不需要你操作：Agent 当前在「归档准备中」/);
     assert.match(draft, /证据齐全 2\/2，其中 2 条记录后代码有改动。/);
 
-    write(dir, 'fail.flag', '');
+    write(dir, 'fail.flag', ''); // 旧的 verify 遇到这个文件会失败：归档不再运行它
     const r = await post('archive', {});
-    assert.equal(r.status, 400);
-    assert.match(r.json.error, /归档前的项目检查没有通过，未归档/);
-    assert.match(r.json.hint, /unit/);
-    assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
-    assert.ok(existsSync(join(dir, `.tenon/changes/${ID}`)));
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.ok(!existsSync(join(dir, `.tenon/changes/${ID}`)));
   } finally { server.close(); }
 });
 

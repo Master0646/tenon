@@ -39,19 +39,17 @@ tenon --version
 2. 安装 tenon：先运行 tenon --version。没有输出或版本低于源码目录 package.json 的 version 时，在源码目录运行 npm install && npm pack，再运行 npm install -g <源码目录>/tenon-<版本>.tgz，然后再次确认 tenon --version。全局安装被沙箱或权限拦住时，停下把要运行的命令告诉我，由我在自己的终端运行。
 3. 在项目根目录运行 tenon init。项目只用 Claude Code 就加 --agents claude，只用 Codex 就加 --agents codex，不确定就不加。已有别的 pre-commit hook 时 init 不会覆盖，把它提示要加的那一行告诉我。
 4. 代码不在本仓库、而在旁边的兄弟仓库时：问我有哪些仓库，在 .tenon/project.yaml 写 code_roots（路径相对本仓库根，每项是一个 Git 仓库的根），然后再运行一次 tenon init。
-5. 检查命令：读项目的构建配置（package.json、pom.xml、build.gradle、pyproject.toml、go.mod 等），列出你建议写进 .tenon/project.yaml 的 verify 条目（name、run、可选 cwd），说明每条依据。等我确认后再写入。这些命令在归档时运行，全部通过才能归档。这个文件由人维护，不要自己加我没确认的命令，也不要为了让检查通过而删减命令。
-6. 把检查命令生成的目录（dist/、target/、node_modules/ 等）补进 .gitignore，确认 .tenon/runtime/ 已被忽略。
-7. 运行 tenon doctor，逐条处理 ✗；! 只说明含义。"知识页为空"可以先不管。
-8. 汇报：生成了哪些文件、doctor 结果、还需要我做的事。不要提交。
+5. 把构建生成的目录（dist/、target/、node_modules/ 等）补进 .gitignore，确认 .tenon/runtime/ 已被忽略。
+6. 运行 tenon doctor，逐条处理 ✗；! 只说明含义。"知识页为空"可以先不管。
+7. 汇报：生成了哪些文件、doctor 结果、还需要我做的事。不要提交。
 
 规则：tenon approve、tenon review 只能由人运行，不要执行，也不要访问审查台；不要手改 .tenon/specs/ 和任何 events.jsonl。
 ```
 
-装好之后由你自己做三件事：
+装好之后由你自己做两件事：
 
-1. 审一遍 Agent 写进 `.tenon/project.yaml` 的 `verify`。
-2. 用 Codex 时，重新打开 Codex，选择**信任**这个项目，再运行 `/hooks` 确认 `tenon guard` 钩子。不做这一步，Codex 的禁止规则和钩子都不生效。
-3. 提交：`git add -A && git commit -m "启用 Tenon"`，输出里应有 `✓ tenon check 通过`。
+1. 用 Codex 时，重新打开 Codex，选择**信任**这个项目，再运行 `/hooks` 确认 `tenon guard` 钩子。不做这一步，Codex 的禁止规则和钩子都不生效。
+2. 提交：`git add -A && git commit -m "启用 Tenon"`，输出里应有 `✓ tenon check 通过`。
 
 ## 选择任务模式
 
@@ -77,9 +75,8 @@ tenon init
 
 它会创建 `.tenon/`，安装 pre-commit hook，并为检测到的 Agent 生成技能与说明：Claude Code（`.claude/skills/`、`CLAUDE.md`）、Codex（`.agents/skills/`、`AGENTS.md`、`.codex/rules/`、`.codex/hooks.json`）。一个都检测不到时两个都装；用 `--agents claude` 或 `--agents codex` 指定。下面演示完整 Tenon 模式。
 
-1. **声明检查命令**（由人维护）：编辑 `.tenon/project.yaml` 的 `verify`，例如 `mvn -q test`、`npm test`。归档时 tenon 会运行这些命令，全部通过才能归档。
-2. **自检**：`tenon doctor`。
-3. **启动审查台**（一次）：在**自己的终端**运行 `tenon review`，保持它开着。浏览器会打开审查台，之后的批准在这里点按钮，也能看到每个变更走到哪一步。
+1. **自检**：`tenon doctor`。
+2. **启动审查台**（一次）：在**自己的终端**运行 `tenon review`，保持它开着。浏览器会打开审查台，之后的批准在这里点按钮，也能看到每个变更走到哪一步。
 4. **提方案**：在 Agent 里说"用 tenon-propose 提一个变更：……"。Agent 写好方案后，变更出现在审查台首页的「轮到你」里，工作节点为"待你批准"。首页标出每个变更走到哪一步，最下方的「已归档」可以打开归档过的变更的只读页；状态变化时页面提示「有新进展，点此刷新」，不会自己刷新。
 5. **审批**：打开变更。左边是方案正文，标题下有吸顶的页内导航；右边的页边栏依次是要你做什么、待拍板事项、未发送的批注和批准区，一直停在视野里。选中正文就能写批注，选好待拍板事项后点「批准此版本」；改选了推荐以外的项时，可以写一句理由，或先「发给 Agent 改方案」。窄窗口里排成一列，批准区吸在底部。不用审查台时，也可以复制审查页上的 `tenon approve <id> --hash <前缀>` 到终端运行，待拍板事项按推荐项记录。
 6. **实现、复核与归档**：在 Agent 里说"用 tenon-apply 实现变更 <id>"。之后不用你插手：
@@ -96,9 +93,9 @@ tenon init
 
 | 谁 | 做什么 |
 | --- | --- |
-| 人 | 审查方案、`tenon approve`、提交代码、维护 `project.yaml` 中的检查命令；想自己归档时也可以在审查台点「验收并归档」 |
+| 人 | 审查方案、`tenon approve`、提交代码；想自己归档时也可以在审查台点「验收并归档」 |
 | Agent | 把需求文档章节转成需求 md（intake）、读代码、写方案（propose）、实现与测试（apply）、以子代理独立复核（audit）、更新知识页并归档（archive、scan）、带引用回答问题（ask） |
-| tenon | 校验、哈希批准、派生状态、复核通过才放行归档、归档时运行检查命令、合并规范、渲染审查页、pre-commit 门禁 |
+| tenon | 校验、哈希批准、派生状态、复核通过才放行归档、合并规范、渲染审查页、pre-commit 门禁 |
 
 ## 命令
 
@@ -161,9 +158,9 @@ tenon init
 
 新建变更默认为 v2，change.yaml 使用 schema_version: 2 和 min_cli_version: 0.2.0；tasks.yaml 同为 v2。v1 格式继续支持，轻量变更就是 v1 格式（`tenon new <id> --lite`，不生成 design.md），`tenon new <id> --schema 1` 可显式创建带 design.md 的 v1；v1 重新批准后旧任务完成记录不再计数。
 
-v2 每个任务的 acceptance 是至少一个 `{id, text, method, check?}` 对象；id 在变更内唯一，method 为 automated/manual，自动项的 check 引用 project.yaml 已声明的 verify.name。只有固定 execution.md 实施笔记不参与批准哈希，其他契约修改仍需重批。
+v2 每个任务的 acceptance 是至少一个 `{id, text, method}` 对象；id 在变更内唯一，method 为 automated/manual，自动项在 text 里写清由哪个测试证明。只有固定 execution.md 实施笔记不参与批准哈希，其他契约修改仍需重批。
 
-推荐顺序：实现代码 → evidence add → task done → 子代理复核（audit）→ resume → archive。人工证据没有单独的确认步骤：独立复核会核对证据，归档即认可验收矩阵里的全部证据，归档时 tenon 运行 `project.yaml` 的检查，全部通过才归档。不能凭测试通过推断需求覆盖充分。
+推荐顺序：实现代码 → evidence add → task done → 子代理复核（audit）→ resume → archive。人工证据没有单独的确认步骤：独立复核会核对证据，归档即认可验收矩阵里的全部证据。归档时 tenon 不运行测试，测试由复核者重跑核对。不能凭测试通过推断需求覆盖充分。
 
 ```bash
 tenon resume <id> --json
@@ -181,16 +178,16 @@ tenon archive <id>
 自动 evidence.json 示例（填写实际任务和已批准条件）：
 
 ```json
-{"task":"T1","acceptance":"AC1","kind":"automated","summary":"普通用户被拒绝且数据不变","check":"unit-tests","test":"test/access.test.ts","assertion":"断言 status=403，数据未修改","log_quote":"✔ 普通用户被拒绝","artifacts":[]}
+{"task":"T1","acceptance":"AC1","kind":"automated","summary":"普通用户被拒绝且数据不变","test":"test/access.test.ts","assertion":"断言 status=403，数据未修改","log_quote":"✔ 普通用户被拒绝","artifacts":[]}
 ```
 
-`log_quote` 可选：从该检查命令的输出原样复制的一行。归档运行检查时，tenon 核对它确实出现在这次的输出里，对不上就拒绝归档。
+`log_quote` 可选：从测试输出原样复制的一行。复核者重跑测试时核对它确实出现在输出里。
 
 `fails_without_fix` 可选，修 bug 时填写：临时撤掉修复后，这条测试失败输出里的一行。它证明测试真能抓住原来的错误，复核者会核对。
 
 人工项改为 kind: manual，并提供 procedure、expected、observed。附件最多十个、每个最多 1 MiB，禁止 exclude 文件、越界或符号链接；证据和批准快照属于受控项目材料，应与 events.jsonl 一起提交。原始运行日志丢失仅提示，受控附件或快照损坏会阻止后续流程。
 
-代码变化不会让证据失效，只会在验收矩阵里标出来。重新批准开始新周期：验收条件（文本、方式、检查命令）没变的证据沿用，代码没变的任务完成记录沿用，只需重新 `apply --start`。
+代码变化不会让证据失效，只会在验收矩阵里标出来。重新批准开始新周期：验收条件（文本、方式）没变的证据沿用，代码没变的任务完成记录沿用，只需重新 `apply --start`。
 
 代码不在 tenon 所在的仓库时，在 `project.yaml` 里声明 `code_roots: ["../backend", "../frontend"]`（每项是一个 Git 仓库的根，路径相对本仓库）。声明后代码哈希只算这些仓库：它们的改动会在验收矩阵里标为「记录后代码有改动」，本仓库里的文档改动不会。`affected_paths` 写成以该项开头的路径（`../backend/src/**`）；批准后那个仓库有提交改动这些路径，变更进入 rebase_required。证据的 `test` 与附件也可以在这些仓库里。声明或改动 `code_roots` 后重新运行 `tenon init`，它给每个代码仓库装上 pre-commit hook（`tenon check --staged --project <本仓库>`），在那边提交未开工变更的代码时按 `enforce` 警告或拒绝；已有其他 hook 时不覆盖，打印要加的那一行。
 

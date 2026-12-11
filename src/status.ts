@@ -82,7 +82,7 @@ export function deriveStatus(root: string, id: string): ChangeStatus {
     const blockers = rows.filter((row) => ['missing', 'stale', 'invalid'].includes(row.status));
     if (blockers.length) return { ...r('applying', `还有 ${blockers.length} 条验收证据缺失或无效`), stage: 'tasks-left' };
   }
-  // 独立复核通过才能归档；项目检查在归档时运行
+  // 独立复核通过才能归档
   const hash = worktreeHash(root, id);
   const audit = currentAudit(root, id, hash);
   if (!audit) {

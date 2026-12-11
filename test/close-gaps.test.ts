@@ -82,18 +82,18 @@ function withRun() {
 }
 const ev = (rel: string, more: object = {}) => ({ task: 'T1', acceptance: 'AC1', kind: 'automated', summary: '拒绝普通用户', check: 'tests', test: `${rel}/test/app.test.js`, assertion: '返回 403', ...more });
 
-test('AC2 带引文的自动证据标为归档时核对；兄弟仓库内的 test 路径被接受', () => {
+test('AC2 带引文的自动证据：引文写进依据，归档不再运行检查核对；兄弟仓库内的 test 路径被接受', () => {
   const { dir, rel } = withRun();
   const e = recordEvidence(dir, ID, ev(rel, { log_quote: 'ok 1 - 普通用户被拒绝' }));
   assert.equal(e.log_quote, 'ok 1 - 普通用户被拒绝');
-  assert.equal(evidenceMatrix(dir, ID)[0].log_check, '归档时核对');
+  assert.match(evidenceMatrix(dir, ID)[0].basis ?? '', /日志「ok 1 - 普通用户被拒绝」$/);
 });
 
-test('AC2 多行引文被拒；不带引文时没有核对项', () => {
+test('AC2 多行引文被拒；不带引文时依据里没有日志', () => {
   const { dir, rel } = withRun();
   assert.throws(() => recordEvidence(dir, ID, ev(rel, { log_quote: 'ok 1\n# pass' })), /只能是一行/);
   recordEvidence(dir, ID, ev(rel));
-  assert.equal(evidenceMatrix(dir, ID)[0].log_check, '—');
+  assert.doesNotMatch(evidenceMatrix(dir, ID)[0].basis ?? '', /日志/);
 });
 
 test('AC2 越界的 test 路径被拒：未声明的兄弟仓库、代码仓库内的 ..', () => {
@@ -103,7 +103,7 @@ test('AC2 越界的 test 路径被拒：未声明的兄弟仓库、代码仓库�
   assert.throws(() => recordEvidence(dir, ID, { ...ev(rel), test: `${rel}/test/missing.js` }), /不存在/);
 });
 
-test('AC8 验收矩阵四列：验收条件、状态、依据、说明；不显示证据 ID 与代码版本；依据写测试文件与待核对的日志原文', () => {
+test('AC8 验收矩阵四列：验收条件、状态、依据、说明；不显示证据 ID 与代码版本；依据写测试文件与日志原文', () => {
   const { dir, rel } = withRun();
   const e = recordEvidence(dir, ID, ev(rel, { log_quote: '# pass 1' }));
   const { html } = renderHtml(dir, ID);
@@ -112,7 +112,7 @@ test('AC8 验收矩阵四列：验收条件、状态、依据、说明；不显�
   assert.doesNotMatch(table, /代码版本|日志核对<\/th>/);
   assert.ok(!html.includes(e.evidence_id), '不应显示证据 ID');
   assert.ok(!html.includes(e.worktree_hash.slice(0, 20)), '不应显示代码版本哈希');
-  assert.match(table, new RegExp(`自动：${rel}/test/app\\.test\\.js；日志「# pass 1」归档时核对`));
+  assert.match(table, new RegExp(`自动：${rel}/test/app\\.test\\.js；日志「# pass 1」`));
   assert.match(table, /<td[^>]*>有效<\/td>/);
 });
 
