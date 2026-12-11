@@ -38,6 +38,32 @@
         "/tmp/tenon-decide-test/serve.ts"
       ],
       "port": 4519
+    },
+    {
+      "name": "example-backend",
+      "runtimeExecutable": "mvn",
+      "runtimeArgs": [
+        "-q",
+        "-B",
+        "-f",
+        "/Users/znn/@code-repo/tmkj/tenon/examples/user-admin/backend/pom.xml",
+        "spring-boot:run"
+      ],
+      "port": 8081
+    },
+    {
+      "name": "example-frontend",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "--prefix",
+        "/Users/znn/@code-repo/tmkj/tenon/examples/user-admin/frontend",
+        "vite",
+        "/Users/znn/@code-repo/tmkj/tenon/examples/user-admin/frontend",
+        "--port",
+        "5173",
+        "--strictPort"
+      ],
+      "port": 5173
     }
   ]
 }
