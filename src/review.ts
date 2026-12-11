@@ -298,6 +298,9 @@ const BAR_SCRIPT = `<script>
     }
   } catch { /* 记录损坏：按默认折叠显示 */ }
   const say = (text, err) => { if (err) msg.dataset.tone = 'err'; else delete msg.dataset.tone; msg.textContent = text; };
+  // 批准成功后刷新页面：把刚记录的结论带过来显示一次
+  const flashKey = 'df-flash:' + base;
+  try { const flash = sessionStorage.getItem(flashKey); sessionStorage.removeItem(flashKey); if (flash) say(flash); } catch { /* 没有 sessionStorage：不回显 */ }
   const post = async (action, body, done) => {
     const btns = [...document.querySelectorAll('button[data-df]')];
     const fail = (text) => { btns.forEach((x) => { x.disabled = false; }); say(text, true); };
@@ -353,18 +356,22 @@ const BAR_SCRIPT = `<script>
         return i >= 0 ? i : inputs.findIndex((x) => x.hasAttribute('data-suggested'));
       });
       const reasons = asks.map((f) => { const x = f.querySelector('.df-ask-why input'); return x ? x.value.trim() : ''; });
+      const label = (f, i) => {
+        const l = f.querySelectorAll('.am-ask-opt .am-ask-label')[i];
+        return l ? [...l.childNodes].filter((n) => !(n.classList && n.classList.contains('df-ask-last'))).map((n) => n.textContent).join('').trim() : '';
+      };
+      const lines = asks.map((f, k) => f.querySelector('.am-ask-q').textContent.trim() + ' → ' + label(f, picks[k]) + (reasons[k] ? '（理由：' + reasons[k] + '）' : '（未写理由）'));
       if (asks.length && !b.dataset.armed) {
-        const label = (f, i) => {
-          const l = f.querySelectorAll('.am-ask-opt .am-ask-label')[i];
-          return l ? [...l.childNodes].filter((n) => !(n.classList && n.classList.contains('df-ask-last'))).map((n) => n.textContent).join('').trim() : '';
-        };
-        const lines = asks.map((f, k) => f.querySelector('.am-ask-q').textContent.trim() + ' → ' + label(f, picks[k]) + (reasons[k] ? '（理由：' + reasons[k] + '）' : '（未写理由）'));
         b.dataset.armed = '1';
         b.dataset.label = b.textContent;
         b.textContent = '确认批准';
         return say('将记录：' + lines.join('；') + '。核对无误再点一次「确认批准」；要改就直接改选，按钮会复原');
       }
-      const clear = () => { asks.forEach((f, k) => { try { localStorage.removeItem('df-why:' + location.pathname + ':' + k); } catch { /* 没有 localStorage */ } }); reload(); };
+      const clear = () => {
+        asks.forEach((f, k) => { try { localStorage.removeItem('df-why:' + location.pathname + ':' + k); } catch { /* 没有 localStorage */ } });
+        try { sessionStorage.setItem(flashKey, '已批准' + (lines.length ? '，已记录：' + lines.join('；') : '')); } catch { /* 没有 sessionStorage：不回显 */ }
+        reload();
+      };
       post('approve', { hash: b.dataset.hash, answers: picks, reasons }, clear);
     }
     // 不用浏览器原生确认框：内嵌浏览器会屏蔽它，点了没有反应。改为同一个按钮点两次
