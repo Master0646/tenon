@@ -95,7 +95,6 @@ const [cmd, arg] = positionals;
 const agentEnv = (): string | undefined => ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'].find((k) => process.env[k]);
 const interactiveHuman = (): boolean => !agentEnv() && !!process.stdin.isTTY && !!process.stdout.isTTY;
 
-/** 人专属命令：Agent 的 shell 工具通常不是 TTY。这不是防篡改，只防 Agent 越级（见设计 §2.2） */
 /** 登记到常驻审查台；失败只警告，不影响命令本身 */
 function noteRegistered(root: string): void {
   const warning = registerProject(root);
@@ -154,6 +153,7 @@ async function resident(): Promise<number> {
   throw new DevflowError('常驻审查台没有启动起来', `看日志：${logFile()}（上次的端口被占用时，删掉 review.json 里的 port 再试）`);
 }
 
+/** 人专属命令：Agent 的 shell 工具通常不是 TTY。这不是防篡改，只防 Agent 越级（见设计 §2.2） */
 function requireHuman(cmdName: string): void {
   const env = agentEnv();
   if (!interactiveHuman()) {
