@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { check } from '../src/check.ts';
 import { doctor } from '../src/doctor.ts';
-import { buildDraft } from '../src/render.ts';
+import { buildDraft, when } from '../src/render.ts';
 import { deriveStatus } from '../src/status.ts';
 import { CLI, HUMAN_ENV, audit, cli, makeRepo, write, writeChange } from './fixture.ts';
 
@@ -81,7 +81,7 @@ test('status --all 列出已归档变更；不带 --all 不变', () => {
   const all = cli(dir, 'status', '--all').stdout.trim().split('\n');
   assert.equal(all.length, 3);
   assert.match(all[0], new RegExp(`^${ID}  draft`));
-  assert.equal(all[1], '2026-01-01-a  archived  2026-01-01 08:30 UTC');
+  assert.equal(all[1], `2026-01-01-a  archived  ${when('2026-01-01T08:30:00.000Z')}`);
   assert.equal(all[2], '2026-01-02-b  archived  归档时间未知');
   assert.deepEqual(JSON.parse(cli(dir, 'status', '--all', '--json').stdout).slice(1).map((x: any) => x.archived_at), ['2026-01-01T08:30:00.000Z', null]);
 
@@ -163,7 +163,7 @@ test('status 行尾标出轮到谁：只有批准轮到人；复核、归档都�
 
   assert.equal(todo(), '待你批准');
   assert.match(line()[0], /  ← 待你批准$/);
-  assert.equal(line()[1], '2026-01-01-a  archived  2026-01-01 08:30 UTC'); // 已归档行不带这一段
+  assert.equal(line()[1], `2026-01-01-a  archived  ${when('2026-01-01T08:30:00.000Z')}`); // 已归档行不带这一段
   assert.equal(JSON.parse(cli(dir, 'status', '--json').stdout)[0].todo, '待你批准');
 
   approve(dir, ID);
@@ -208,4 +208,30 @@ test('status：已批准或待归档、没人在等、最后记录超过 30 分�
   assert.equal(r.status, 1);
   assert.match(r.stdout, /等待超时/);
   assert.match(r.stdout, /已停止等待；请告诉用户：批准后回到对话说一声/);
+});
+
+test('命令提示（#45 #46 #48）：render 给出带 12 位哈希的批准命令；有 Agent 在等时 approve 不再叫人转告；status 空列表面向人', { skip: !hasScript && '需要 script 命令' }, async () => {
+  const { markWaiting } = await import('../src/feedback.ts');
+  const empty = makeRepo();
+  assert.equal(cli(empty, 'status').stdout.trim(), '没有进行中的变更。在 Agent 里提需求，它会用 tenon-propose 写好方案');
+
+  const dir = makeRepo();
+  writeChange(dir, ID);
+  const out = cli(dir, 'render', ID).stdout;
+  const prefix = buildDraft(dir, ID).hash.slice(7, 19);
+  assert.match(out, new RegExp(`\\n  tenon approve ${ID} --hash ${prefix}\\n`));
+  assert.match(out, /原样转给用户，不要截短/);
+
+  const release = markWaiting(dir, ID); // 本测试进程活着，算有 Agent 在等
+  try {
+    const ok = tty(dir, '', 'approve', ID, '--hash', prefix).stdout;
+    assert.match(ok, /✓ 已批准/);
+    assert.match(ok, /后台等待的 Agent 会自动继续，不用再操作/);
+    assert.doesNotMatch(ok, /tenon-apply 实现变更/);
+  } finally { release(); }
+
+  const other = makeRepo();
+  writeChange(other, ID);
+  const ok = tty(other, '', 'approve', ID, '--hash', buildDraft(other, ID).hash.slice(7, 19)).stdout;
+  assert.match(ok, new RegExp(`下一步：在 Agent 里说"用 tenon-apply 实现变更 ${ID}"`));
 });

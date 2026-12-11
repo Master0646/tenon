@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { recordEvidence } from '../src/evidence.ts';
 import { markWaiting } from '../src/feedback.ts';
 import { applyStart, taskDone } from '../src/exec.ts';
-import { buildDraft } from '../src/render.ts';
+import { buildDraft, when } from '../src/render.ts';
 import { reviewServer } from '../src/review.ts';
 import { approve, deriveStatus, workNode, type ChangeStatus } from '../src/status.ts';
 import { audit, commit, makeRepo, write, writeChange } from './fixture.ts';
@@ -121,7 +121,7 @@ test('AC2 首页把轮到你的变更排在最前并显示工作节点、没有�
     assert.match(page, /旧设计/);
     assert.match(page, /旧需求/);
     assert.match(page, /旧任务/);
-    assert.match(page, /事件时间线[\s\S]*approved[\s\S]*archived/);
+    assert.match(page, /事件时间线[\s\S]*<td>批准<\/td>[\s\S]*<td>归档<\/td>/);
     assert.match(page, /id="panel-F"[\s\S]*?概要/); // 概要不在 A–E 里，不会被默认收起
     assert.doesNotMatch(page, /data-df=|data-fb=|df-notes:|\/state/);
 
@@ -213,5 +213,27 @@ test('Agent 已停下：待开工、待归档超过 30 分钟且没人在等时�
   const { server, text } = await start(dir);
   try {
     assert.match(await text('/'), /轮到你 <small>1<\/small>[\s\S]*<p class="df-slip-node"><b>等你叫 Agent 归档<\/b>/);
+  } finally { server.close(); }
+});
+
+test('#47 归档只读页：时间线用本地时间、复核一行写结论和复核人；概要列出归档检查与复核结论', async () => {
+  const dir = repo();
+  const base = '.tenon/changes/archive/2026-05-01-done';
+  write(dir, `${base}/change.yaml`, 'schema_version: 2\nmin_cli_version: 0.2.0\ntitle: 已归档\naffected_paths: [backend/**]\nsummary: [要点]\n');
+  write(dir, `${base}/proposal.md`, '# 提案\n\n- 内容\n');
+  write(dir, `${base}/events.jsonl`, [
+    { type: 'approved', at: '2026-05-01T01:00:00.000Z', actor: 'tester', hash: 'sha256:x', base_commit: 'abc', spec_base: {} },
+    { type: 'audited', at: '2026-05-01T02:00:00.000Z', worktree_hash: 'h', verdict: 'pass', reviewer: 'claude-opus-5-5', summary: '7 条验收都核对过', findings: [] },
+    { type: 'archived', at: '2026-05-01T03:00:00.000Z', actor: 'tester', checks: [{ name: 'unit-tests', exit: 0, log_hash: 'l' }, { name: 'typecheck', exit: 1, log_hash: 'l' }] },
+  ].map((e) => JSON.stringify(e)).join('\n') + '\n');
+  const { server, text } = await start(dir);
+  try {
+    const page = await text('/a/2026-05-01-done');
+    assert.ok(page.includes(when('2026-05-01T02:00:00.000Z')));
+    assert.doesNotMatch(page, /2026-05-01T0/);
+    assert.match(page, /<td>独立复核：通过<\/td>\s*<td>claude-opus-5-5<\/td>/);
+    assert.doesNotMatch(page, /（audited）|（approved）/);
+    assert.match(page, /归档检查：✓ unit-tests　✗ typecheck/);
+    assert.match(page, /独立复核：通过（claude-opus-5-5）：7 条验收都核对过/);
   } finally { server.close(); }
 });

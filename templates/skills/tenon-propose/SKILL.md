@@ -22,7 +22,7 @@ description: 用户已选择轻量或完整 Tenon 流程，或明确要求用 te
 5. 运行 `tenon validate <id>`，按提示改，直到没有错误。
 6. 运行 `tenon render <id>`，把输出的 HTML 路径和内容哈希告诉用户，请用户审查并批准。批准有两种方式，都只能由用户来做：
    - 审查台：用户在自己的终端运行过 `tenon review` 的话，变更会出现在审查台首页，用户在页面上选好待拍板事项后点「批准此版本」。
-   - 终端：用户运行审查页 E 面板里的 `tenon approve <id> --hash <前缀>`。
+   - 终端：用户运行 `tenon render` 输出里的那行 `tenon approve <id> --hash <12 位>`（也在审查页 E 面板里）。转给用户时原样复制这一行，不要截短哈希。
 
    然后在后台运行 `tenon wait <id>`：它在用户批准后退出，接着用 `tenon resume <id>` 看结果。不要让用户回到对话里说"已批准"。
    批准后，默认在本会话接着用 `tenon-apply` 实现。完整变更遇到入口说明「阶段与会话」里要换会话的情况时，运行 `tenon session apply <id>` 开会话，本会话停下、不运行 `tenon apply`。

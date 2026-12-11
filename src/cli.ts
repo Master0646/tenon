@@ -8,14 +8,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createInterface } from 'node:readline/promises';
 import { doctor } from './doctor.ts';
 import { guard } from './guard.ts';
-import { formatFeedback, markWaiting, takeFeedback, unreadCount } from './feedback.ts';
+import { formatFeedback, isWaiting, markWaiting, takeFeedback, unreadCount } from './feedback.ts';
 import { parseArgs } from 'node:util';
 import { AGENTS, detectAgents, guessAgents, installAgents, parseAgents, type AgentResult } from './agents.ts';
 import { check, checkCodeRepo } from './check.ts';
 import { lintWiki } from './wiki.ts';
 import { renderRequirement } from './requirement.ts';
 import { formatStageSession, stageSession } from './stages.ts';
-import { render, reviewIssues } from './render.ts';
+import { render, reviewIssues, when } from './render.ts';
 import { residentServer, reviewServer } from './review.ts';
 import { alive, logFile, readState, tenonHome, registerProject, residentUrl, writeState, type ResidentState } from './resident.ts';
 import { applyStart, taskDone } from './exec.ts';
@@ -371,11 +371,11 @@ async function dispatch(): Promise<number> {
       const list = (arg ? [requireChange(root, arg)] : listChanges(root)).map((id) => { const st = deriveStatus(root, id); return { ...st, todo: humanTodo(root, id, st), stale_hours: staleHours(root, id, st) }; });
       const archived = opts.all && !arg ? listArchived(root) : [];
       if (opts.json) console.log(JSON.stringify([...list, ...archived], null, 2));
-      else if (!list.length && !archived.length) console.log('没有进行中的变更。用 tenon new <id> 新建');
+      else if (!list.length && !archived.length) console.log('没有进行中的变更。在 Agent 里提需求，它会用 tenon-propose 写好方案');
       else {
         // 行尾标出轮到谁：人的待办，或 Agent 进行中（已归档的变更没有这一段）
         for (const s of list) console.log(`${s.id}  ${s.status}  任务 ${s.tasks.done}/${s.tasks.total}  ${s.reason}  ← ${s.todo ?? 'Agent 进行中'}${s.stale_hours === null ? '' : ` · ${staleText(s.stale_hours)}`}`);
-        for (const a of archived) console.log(`${a.id}  archived  ${a.archived_at ? a.archived_at.slice(0, 16).replace('T', ' ') + ' UTC' : '归档时间未知'}`);
+        for (const a of archived) console.log(`${a.id}  archived  ${a.archived_at ? when(a.archived_at) : '归档时间未知'}`);
       }
       return 0;
     }
@@ -461,7 +461,8 @@ async function dispatch(): Promise<number> {
       }
       approve(root, id, ev.hash, undefined, 'cli');
       console.log(`✓ 已批准 ${id}${asks.length ? `；${asks.length} 项拍板按推荐项记录` : ''}`);
-      console.log(`下一步：在 Agent 里说"用 tenon-apply 实现变更 ${id}"`);
+      // 有 Agent 在 tenon wait：它会自己接着开工，再叫一次会让它重复开工
+      console.log(isWaiting(root, id) ? '后台等待的 Agent 会自动继续，不用再操作' : `下一步：在 Agent 里说"用 tenon-apply 实现变更 ${id}"`);
       return 0;
     }
     case 'apply': {
@@ -519,7 +520,8 @@ async function dispatch(): Promise<number> {
       else {
         console.log(`✓ ${r.file}`);
         console.log(`  内容哈希：${r.hash}`);
-        console.log(`  审查后由人批准：在审查台（tenon review）里点「批准此版本」，或在自己的终端运行 tenon approve ${id}`);
+        console.log('  审查后由人批准：在审查台里点「批准此版本」，或在自己的终端运行下面这行（原样转给用户，不要截短）：');
+        console.log(`  tenon approve ${id} --hash ${r.hash.slice(7, 19)}`);
         console.log(`  等待批准：tenon wait ${id}`);
       }
       return 0;

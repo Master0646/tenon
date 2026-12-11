@@ -600,7 +600,15 @@ function amHtml(draft: string): string {
 
 const EVENT_NAME: Record<string, string> = {
   approved: '批准', 'apply-started': '开工', verified: '验证', 'task-done': '完成任务', 'evidence-recorded': '记录证据',
-  'evidence-confirmed': '确认证据', archived: '归档',
+  'evidence-confirmed': '确认证据', audited: '独立复核', archived: '归档',
+};
+
+/** 时间线的事件列：复核带结论，验证带结果 */
+const eventText = (e: DevflowEvent): string => {
+  const name = EVENT_NAME[e.type] ?? e.type;
+  if (e.type === 'audited') return `${name}：${e.verdict === 'pass' ? '通过' : '不通过'}`;
+  if (e.type === 'verified') return `${name}：${e.result === 'pass' ? '通过' : e.result === 'fail' ? '失败' : '未知'}`;
+  return name;
 };
 
 /** 已归档变更的只读页：方案原文、拍板结论、事件时间线。不校验、不绑定哈希，extra 是审查台追加的样式 */
@@ -620,8 +628,14 @@ export function renderArchived(root: string, id: string, extra = ''): string {
     return `- ${escapeInline(str(d?.question))} → **${escapeInline(hit?.answer ?? str(d?.recommend))}**${hit ? '' : '（未作答，按推荐项）'}${hit?.reason ? `（理由：${escapeInline(str(hit.reason).replace(/\n/g, ' '))}）` : ''}`;
   });
   const summary = (Array.isArray(meta.summary) ? meta.summary : []).map((s: unknown) => `- ${escapeInline(str(s).replace(/\n/g, ' '))}`);
-  const archivedAt = events.findLast((e) => e.type === 'archived')?.at;
-  const panels = [`## 概要\n归档时间：${archivedAt ? when(archivedAt) : '未知'}\n\n### 拍板结论\n\n${decisions.join('\n') || '没有待拍板事项。'}\n\n### 方案要点\n\n${summary.join('\n') || '- （未填写）'}`];
+  const archivedEv = events.findLast((e) => e.type === 'archived');
+  const archivedAt = archivedEv?.at;
+  // 事后最想查的：复核结论（旧版归档还有当时跑过的检查）
+  // 旧版归档时运行过检查命令才有这一行；现在归档不运行检查
+  const checks = archivedEv?.checks?.length ? `\n\n归档检查：${escapeInline(archivedEv.checks.map((c) => `${c.exit === 0 ? '✓' : '✗'} ${c.name}`).join('　'))}` : '';
+  const audit = events.findLast((e) => e.type === 'audited');
+  const auditLine = audit ? `${audit.verdict === 'pass' ? '通过' : '不通过'}（${audit.reviewer}）：${audit.summary.replace(/\n/g, ' ')}` : '未记录';
+  const panels = [`## 概要\n归档时间：${archivedAt ? when(archivedAt) : '未知'}${checks}\n\n独立复核：${escapeInline(auditLine)}\n\n### 拍板结论\n\n${decisions.join('\n') || '没有待拍板事项。'}\n\n### 方案要点\n\n${summary.join('\n') || '- （未填写）'}`];
   // 归档即认可的那些证据：每条验收用的是哪条记录、依据是什么
   const tasks = (Array.isArray(yaml('tasks.yaml').tasks) ? yaml('tasks.yaml').tasks : []).filter((t: any) => t && typeof t.id === 'string' && typeof t.title === 'string');
   const conds = tasks.flatMap((t: any) => (Array.isArray(t.acceptance) ? t.acceptance : []).filter((a: any) => a && typeof a.id === 'string').map((a: any) => ({ task: t.id as string, id: a.id as string, text: str(a.text) })));
@@ -656,7 +670,7 @@ export function renderArchived(root: string, id: string, extra = ''): string {
     panels.push(`## 实施笔记\n${bad.length ? `${fence}text\n${notesMd.trim()}\n${fence}` : body}`);
   }
   // 显式占用 E：渲染器给不带字母的面板顺延编号，概要因此落在 F，不被折叠脚本（只收起 A–E）收起
-  panels.push(`## E 事件时间线（${events.length} 条）\n${events.length ? `| 时间 | 事件 | 操作人 |\n| --- | --- | --- |\n${events.map((e) => `| ${cell(e.at)} | ${cell(`${EVENT_NAME[e.type] ?? e.type}（${e.type}）`)} | ${cell('actor' in e && typeof e.actor === 'string' ? e.actor : '—')} |`).join('\n')}` : '没有事件记录。'}`);
+  panels.push(`## E 事件时间线（${events.length} 条）\n${events.length ? `| 时间 | 事件 | 操作人 |\n| --- | --- | --- |\n${events.map((e) => `| ${cell(when(e.at))} | ${cell(eventText(e))} | ${cell('actor' in e && typeof e.actor === 'string' ? e.actor : e.type === 'audited' ? e.reviewer : '—')} |`).join('\n')}` : '没有事件记录。'}`);
   // 与进行中的变更一样：有不允许的写法就不出页面，并指出位置
   if (problems.length) throw new DevflowError(`已归档变更的文件有 ${problems.length} 处审查页不允许的写法`, problems.map((p) => `${p.file}:${p.line} ${p.message}`).join('\n'));
   const title = str(meta.title) || id;
