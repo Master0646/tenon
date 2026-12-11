@@ -204,7 +204,7 @@ tenon archive <id>
 ```bash
 tenon usage configure --off
 tenon usage configure --on
-DEVFLOW_USAGE=off tenon status
+TENON_USAGE=off tenon status
 tenon usage report --since 2026-11-08
 tenon usage feedback <id> --file feedback.json
 tenon usage export --since 2026-11-08 --out summary.json

@@ -74,7 +74,7 @@ function code(value: unknown): string | undefined {
   return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(value) ? value : undefined;
 }
 function enabled(root: string): boolean {
-  return process.env.DEVFLOW_USAGE !== 'off' && existsSync(join(root, dfOf(root), 'project.yaml')) && (!existsSync(join(dir(root), 'config.json')) || readJson<{ enabled: boolean }>(join(dir(root), 'config.json')).enabled !== false);
+  return (process.env.TENON_USAGE ?? process.env.DEVFLOW_USAGE) !== 'off' && existsSync(join(root, dfOf(root), 'project.yaml')) && (!existsSync(join(dir(root), 'config.json')) || readJson<{ enabled: boolean }>(join(dir(root), 'config.json')).enabled !== false);
 }
 export function configureUsage(root: string, on: boolean): void { atomic(join(dir(root), 'config.json'), { enabled: on }); }
 function recordFiles(root: string): string[] {

@@ -317,8 +317,7 @@ const LAYOUT_SCRIPT = `<script>
       tag.textContent = '上次选的';
       before.closest('.am-ask-opt').querySelector('.am-ask-label').append(tag);
     }
-    const recommended = ask.querySelector('input[data-suggested]');
-    if (recommended && !ask.querySelector(':checked')) recommended.checked = true;
+    // 首次批准不预选推荐项：什么都不点就等于选了推荐项太容易发生（#75）；重新批准时预选上次结论
     // 理由：选了非推荐项时出现，记进批准记录，之后问「为什么」能查到
     const why = document.createElement('label');
     why.className = 'df-ask-why';
@@ -471,15 +470,16 @@ const BAR_SCRIPT = `<script>
     const a = b.dataset.df;
     if (a === 'approve' && 'stale' in b.dataset) return say('方案已更新：刷新页面，看过最新内容后再批准', true);
     if (a === 'approve' && Number(document.documentElement.dataset.dfNotes || 0) > 0) return say('还有没发送的批注：先发送或删除，再批准', true);
-    // 待拍板事项按顺序提交选中项的序号（没选的用推荐项）和理由。
+    // 待拍板事项按顺序提交选中项的序号和理由；有没选的就不提交。
     // 有待拍板事项时点两次：第一次在消息栏写出将记录的结论和理由，人核对后再点一次才批准
     if (a === 'approve') {
       const asks = [...document.querySelectorAll('.df-decision fieldset.am-ask')];
       const picks = asks.map((f) => {
         const inputs = [...f.querySelectorAll('.am-ask-opt input')];
-        const i = inputs.findIndex((x) => x.checked);
-        return i >= 0 ? i : inputs.findIndex((x) => x.hasAttribute('data-suggested'));
+        return inputs.findIndex((x) => x.checked);
       });
+      const unpicked = picks.indexOf(-1);
+      if (unpicked >= 0) { asks[unpicked].scrollIntoView({ block: 'center' }); return say('还有待拍板事项没选：每一项都点一个选项（推荐项已标出）再批准', true); }
       const reasons = asks.map((f) => { const x = f.querySelector('.df-ask-why input'); return x ? x.value.trim() : ''; });
       const label = (f, i) => {
         const l = f.querySelectorAll('.am-ask-opt .am-ask-label')[i];

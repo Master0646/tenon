@@ -36,47 +36,53 @@ const VERSION: string = JSON.parse(readFileSync(new URL('../package.json', impor
 const HELP = `tenon ${VERSION}
 用法：tenon <命令> [参数] [--json]
 
-  resume <id>         显示当前进度、证据缺口与下一步
-  evidence add <id> --file <json>   记录验收证据
+上手（人运行一次）
+  init [--agents a,b]  在当前 Git 项目创建 .tenon/（旧项目沿用 .devflow/）、安装 pre-commit hook，
+                       并为 Agent 生成技能与入口片段（默认：检测到的 Agent；一个都没检测到时 claude,codex）
+  doctor               检查环境、hook 与 Agent 文件，并给出修复命令
+  update [--agents]    重新生成 Agent 文件（默认：已安装过的 Agent）
+
+人：审查与批准
+  review --daemon      启动常驻审查台：后台运行，地址固定，列出本机所有登记过的项目；已在运行时只打印地址
+  review [id]          在前台启动本地审查台（保持终端打开，Ctrl+C 结束）；review --stop 停止常驻审查台
+  approve <id> [--hash h]  批准变更并绑定内容哈希（只能由人在交互终端中运行）；--hash 为审查页上的哈希前缀
+  status [id] [--all]  显示变更的派生状态；--all 同时列出已归档的变更
+
+Agent：按流程依次使用
+  new <id> [--lite]    生成变更目录骨架；--lite 为轻量变更（不写 design、不录证据）
+  validate <id>        校验变更文件是否齐全、格式正确
+  render <id> [-o f]   从被审文件生成离线审查页（默认 <数据目录>/runtime/rendered/<id>.html）
+  wait <id> [--timeout 秒]  等人批准、归档或发来批注后退出（在后台运行；默认 1800 秒）
+  resume <id>          显示当前进度、证据缺口与下一步
+  apply <id> --start   记录开工（状态须为 approved）
+  task done <id> <T>   记录任务完成
+  evidence add <id> --file <json>  记录验收证据（JSON 放在仓库外，否则算作代码改动）
+  audit <id> --file <json>  记录独立复核结论（由实现者以外的子代理或会话写）；只对当前代码有效
+  archive <id>         列出验收证据，合并规范增量并归档。须独立复核通过；中断后重跑即继续
+  wiki lint            校验知识页的引用、链接与是否过期
+  req render <目录> [-o f]  把需求目录（<数据目录>/requirements/<章节>/）渲染成离线 html
+  session <阶段> [目标]  给出新会话要用的模型、档位、标题、分组和首条消息（intake propose apply audit scan rescue）
+
+  --version            显示版本号；tenon help --all 另列 hook 与维护者命令
+`;
+
+const HELP_ALL = `
+hook 与 CI 使用
+  check [--staged]     门禁检查（pre-commit hook 与 CI 使用）
+  check --staged --project <dir>  在 code_roots 的代码仓库里检查暂存改动（代码仓库的 hook 使用）
+  guard                供 Codex 的 PreToolUse 钩子调用：从标准输入读 JSON，拦截人专属命令和改 specs/、events.jsonl 的补丁
+
+维护者：使用记录、改进与评测（TENON_USAGE=off 关闭单次记录）
   usage configure --off | --on     控制本地使用记录
   usage report [--since YYYY-MM-DD]  本地使用报告
   usage feedback <id> --file <json>  记录使用反馈
   usage export --out <file>          导出聚合数据
   usage prune --before YYYY-MM-DD    清理过期使用数据
+  improve list                       列出改进候选
   improve draft <candidate-id> <change-id>  生成待完善提案
   improve resolve <candidate-id> --report <path>  关联优化结果
   eval run --suite workflow           运行隔离故障评测
   eval compare <baseline> <candidate>  比较固定协议报告
-  doctor               检查环境、hook、Agent 文件与检查命令，并给出修复命令
-  --version            显示版本号
-  init [--agents a,b]  在当前 Git 项目创建 .tenon/（旧项目沿用 .devflow/）、安装 pre-commit hook，
-                       并为 Agent 生成技能与入口片段（默认：检测到的 Agent；
-                       一个都没检测到时 claude,codex）
-  update [--agents]    重新生成 Agent 文件（默认：已安装过的 Agent）
-  new <id> [--lite]    生成变更目录骨架；--lite 为轻量变更（不写 design、不录证据）
-  wiki lint            校验知识页的引用、链接与是否过期
-  req render <目录> [-o f]  把需求目录（<数据目录>/requirements/<章节>/）渲染成离线 html
-                       （默认 <数据目录>/runtime/rendered/requirements/<章节>.html）
-  session <阶段> [目标]  给出该阶段新会话要用的模型、档位、标题、分组和首条消息（阶段：intake propose apply audit scan rescue）
-  validate <id>        校验变更文件是否齐全、格式正确
-  status [id] [--all]  显示变更的派生状态；--all 同时列出已归档的变更
-  render <id> [-o f]   从被审文件生成离线审查页（默认 <数据目录>/runtime/rendered/<id>.html）
-  review [id]          启动本地审查台（只能由人在交互终端中运行）：在浏览器里批准、
-                       归档；保持终端打开，Ctrl+C 结束
-  review --daemon      启动常驻审查台（只能由人运行）：后台运行，地址固定，
-                       列出本机所有登记过的项目；已在运行时只打印地址
-  review --stop        停止常驻审查台
-  wait <id> [--timeout 秒]  等人批准、归档或发来批注后退出（Agent 在后台运行；默认 1800 秒）
-  approve <id> [--hash h]  批准变更并绑定内容哈希（只能由人在交互终端中运行）；
-                       --hash 为审查页上的哈希前缀，一致时直接批准
-  apply <id> --start   记录开工（状态须为 approved）
-  task done <id> <T>   记录任务完成
-  audit <id> --file <json>  记录独立复核结论（由实现者以外的子代理或会话写）；只对当前代码有效
-  archive <id>         运行 project.yaml 的检查、列出验收证据，合并规范增量并归档。须独立复核通过；
-                       Agent 可以执行，人在交互终端运行时要输入 y 确认；中断后重跑即继续
-  check [--staged]     门禁检查（pre-commit hook 与 CI 使用）
-  check --staged --project <dir>  在 code_roots 的代码仓库里检查暂存改动（代码仓库的 hook 使用）
-  guard                供 Codex 的 PreToolUse 钩子调用：从标准输入读 JSON，拦截人专属命令和改 specs/、events.jsonl 的补丁
 `;
 
 const { values: opts, positionals } = parseArgs({
@@ -200,7 +206,7 @@ async function dispatch(): Promise<number> {
     return 0;
   }
   if (opts.help || !cmd || cmd === 'help') {
-    console.log(HELP);
+    console.log(opts.all ? HELP + HELP_ALL : HELP);
     return 0;
   }
   if (cmd === 'doctor') {
@@ -500,6 +506,8 @@ async function dispatch(): Promise<number> {
       }
       const r = commitArchive(root, arg);
       console.log(`✓ 已归档到 ${r.target}${r.specs.length ? `；更新规范：${r.specs.join(', ')}` : ''}`);
+        // 批准快照不随归档移动，第一次见容易犹豫要不要提交
+        if (existsSync(join(root, dfOf(root), 'reviews', arg))) console.log(`  请把 ${dfOf(root)}/reviews/${arg}/（批准快照，用于对比批准差异）与代码、规范一并提交`);
       return 0;
     }
     case 'render': {

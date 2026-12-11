@@ -158,7 +158,8 @@ test('v2 快照损坏阻止继续，v1 无快照不冒充 HEAD', async () => {
   const dir = makeRepo();
   writeChange(dir, ID);
   approve(dir, ID);
-  assert.equal(approvalDiff(dir, ID).available, false);
+  // #74 轻量变更也存批准快照，重新批准时同样有差异
+  assert.equal(approvalDiff(dir, ID).available, true);
   assert.deepEqual(snapshotIssues(dir, ID), []);
   const other = makeRepo();
   v2Change(other);

@@ -83,7 +83,7 @@ test('AC2 审查台：侧栏 + 主面板，顶栏与页内导航吸顶；正文�
   assert.ok(layout, '没有布局脚本');
   assert.match(layout, /document\.body\.classList\.add\('df-app'\)/); // 套进外框
   assert.match(layout, /first\.classList\.add\('df-moved'\)/); // 进展与待办面板拆进页头和批准卡
-  assert.match(layout, /recommended\.checked = true/); // 待拍板默认选推荐项
+  assert.doesNotMatch(layout, /recommended\.checked = true/); // #75 首次批准不预选推荐项
   assert.match(layout, /df-closed[\s\S]*\.am-panel-head'\)\.click\(\)[\s\S]*scrollIntoView/); // 折叠的面板先展开再跳
   assert.match(layout, /与上次批准相同[\s\S]*dataset\.same/);
   const bar = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).find((s) => s.includes("data-later"));

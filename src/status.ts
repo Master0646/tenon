@@ -55,7 +55,11 @@ export function deriveStatus(root: string, id: string): ChangeStatus {
   const ok = lastOf(ev, 'approved');
   if (!ok) return r('draft', '尚未批准');
   if (ok.hash !== hashFiles(root, reviewedFiles(root, id))) {
-    return r('draft', '批准后被审文件或 project.yaml 有改动，需要重新批准');
+    // 写明改了哪些文件；规范基线也变了时点出起因（多半是另一个变更归档改了规范）
+    const diff = approvalDiff(root, id);
+    const specs = specCaps(root, id).filter((cap) => (ok.spec_base[cap] ?? null) !== currentSpecHash(root, cap));
+    const why = [diff.files.length ? `改了 ${fileList(diff.files.map((f) => f.path))}` : '', specs.length ? `起因：规范 ${specs.join('、')} 在批准后被改（通常是另一个变更归档）` : ''].filter(Boolean);
+    return r('draft', `批准后被审文件或 project.yaml 有改动，需要重新批准${why.length ? `：${why.join('；')}` : ''}`);
   }
 
   const snapshotErrors = snapshotIssues(root, id);
@@ -106,7 +110,8 @@ export function movedSinceApproval(root: string, id: string, ok: Of<'approved'>)
     const base = rel === '.' ? ok.base_commit : ok.base_commits?.[rel];
     if (!base) continue;
     try {
-      const files = changedPaths(resolve(root, rel), base, globs);
+      // 批准时已在工作区、提交内容与当时一致的文件不算批准后的改动
+      const files = changedPaths(resolve(root, rel), base, globs).filter((f) => !(`${rel}/${f}` in (ok.worktree_base ?? {})) || ok.worktree_base![`${rel}/${f}`] !== blobAt(resolve(root, rel), f));
       if (files.length) moved.push({ rel, base, files });
     } catch {
       return { moved, problem: `批准时的基线提交 ${base.slice(0, 7)} 已不在${rel === '.' ? '当前' : ` ${rel} 的`}历史中` };
@@ -155,6 +160,24 @@ export function workNode(root: string, id: string, st: ChangeStatus): { label: s
   }
 }
 
+/** HEAD 里这个文件的 blob 哈希；不存在时为 null */
+function blobAt(repo: string, file: string): string | null {
+  try { return git(repo, ['rev-parse', `HEAD:${file}`]).trim(); } catch { return null; }
+}
+
+/** 批准时影响路径内未提交的改动：键为「仓库/路径」，值为工作区内容的 blob 哈希（已删除为 null） */
+function dirtyAffected(root: string, id: string): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  for (const [rel, globs] of splitPaths(root, loadChangeMeta(root, id)?.affected_paths ?? [])) {
+    if (!globs.length) continue;
+    const repo = resolve(root, rel);
+    const spec = globs.map((g) => `:(glob)${g}`);
+    const files = [...git(repo, ['diff', '--name-only', 'HEAD', '--', ...spec]).split('\n'), ...git(repo, ['ls-files', '--others', '--exclude-standard', '--', ...spec]).split('\n')].filter(Boolean);
+    for (const f of files) out[`${rel}/${f}`] = existsSync(join(repo, f)) ? git(repo, ['hash-object', '--', f]).trim() : null;
+  }
+  return out;
+}
+
 /** 计算批准事件（不写入）。CLI 先展示给人确认，确认后再调用 approve */
 export function prepareApproval(root: string, id: string): Of<'approved'> {
   requireInit(root);
@@ -180,6 +203,7 @@ export function prepareApproval(root: string, id: string): Of<'approved'> {
     // 没有提交的代码仓库在这里报错：没有基线就无法发现批准后的改动
     ...(roots ? { base_commits: Object.fromEntries(roots.map((r) => [r.replace(/\/+$/, ''), headCommit(resolve(root, r))])) } : {}),
     spec_base: Object.fromEntries(specCaps(root, id).map((c) => [c, currentSpecHash(root, c)])),
+    worktree_base: dirtyAffected(root, id),
   };
 }
 
@@ -192,7 +216,7 @@ export function approve(root: string, id: string, expectHash?: string, decisions
   if (expectHash && ev.hash !== expectHash) {
     throw new DevflowError('确认期间被审文件发生了变化，已取消批准', `重新运行 tenon approve ${id}`);
   }
-  if (changeSchema(root, id) === 2) {
+  {
     const approvalId = randomUUID();
     const files = reviewedFiles(root, id).sort().map((path) => ({ path, content: readFileSync(join(root, path)).toString('base64') }));
     const captured = createHash('sha256');

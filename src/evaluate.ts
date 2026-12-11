@@ -112,7 +112,7 @@ export function runWorkflow(cases: WorkflowCase[], options: { cli?: string; vers
       for (const [index, step] of c.steps.entries()) {
         const r = spawnSync(process.execPath, [options.cli ?? CLI, ...step.args], {
           cwd: root, input: '', encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 * 1024,
-          env: { ...process.env, DEVFLOW_USAGE: 'off', GIT_TERMINAL_PROMPT: '0' },
+          env: { ...process.env, TENON_USAGE: 'off', DEVFLOW_USAGE: 'off', GIT_TERMINAL_PROMPT: '0' },
         });
         if (r.error || r.status === null) { outcome = 'unknown'; detail = `步骤 ${index + 1} 未执行完成`; break; }
         const output = `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
@@ -232,7 +232,7 @@ export function runWorkflowSuite(version = 'unknown'): EvalReport {
         assert.equal(startUsage(root, { tool_version: version, command: 'status' }), undefined);
         assert.equal(deriveStatus(root, id).status, 'applying');
       } else if (fault === 'resume-summary') {
-        const r = spawnSync(process.execPath, [CLI, 'resume', id, '--json'], { cwd: root, input: '', encoding: 'utf8', timeout: 10_000, env: { ...process.env, DEVFLOW_USAGE: 'off' } });
+        const r = spawnSync(process.execPath, [CLI, 'resume', id, '--json'], { cwd: root, input: '', encoding: 'utf8', timeout: 10_000, env: { ...process.env, TENON_USAGE: 'off', DEVFLOW_USAGE: 'off' } });
         assert.equal(r.status, 0);
         assert.match(r.stdout, /AC1/);
         assert.match(r.stdout, /next|下一|command/i);

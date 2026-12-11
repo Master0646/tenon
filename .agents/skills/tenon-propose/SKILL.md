@@ -181,4 +181,4 @@ tasks:
 - 每个任务的验收条件要能用测试或命令验证。验收条件里写到的命令（构建、启动、跑测试、打开页面）先在本机实际运行一遍：跑不起来时，要么加一个修好环境的任务（相关文件放进 `affected_paths`），要么换成能运行的验证方式，并在 proposal「影响」里写明；不要写自己没跑通过的命令。
 - 验收条件从用户的角度写：涉及页面、接口或命令行时写清入口和操作（入口参考功能地图 `.tenon/knowledge/pages/features.md`），并至少一条写明不该受影响的相邻功能（如"ADMIN 角色调用行为不变"）。
 - 修 bug 的任务，验收条件写一条回归测试：复现原来的 bug，修复前失败、修复后通过。
-- `affected_paths` 覆盖所有要改的代码，但不要用 `**` 覆盖整个仓库。代码在 `project.yaml` 的 `code_roots` 仓库里时，路径以该项开头，如 `../backend/src/main/**`。
+- `affected_paths` 覆盖所有要改的代码，但不要用 `**` 覆盖整个仓库。测试路径写到具体文件（如 `backend/src/test/java/com/example/admin/UserApiTest.java`），不写 `backend/src/test/**`：宽路径会让同时批准的其他变更在别人提交后被迫重新批准。代码在 `project.yaml` 的 `code_roots` 仓库里时，路径以该项开头，如 `../backend/src/main/**`。

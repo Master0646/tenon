@@ -41,7 +41,7 @@ test('AC1 打包后的命令名是 tenon：help 与 --version 可运行，子命
 
   const run = (...args: string[]) => spawnSync(process.execPath, [join(ROOT, 'dist/cli.js'), ...args], { encoding: 'utf8' });
   assert.equal(run('--version').stdout.trim(), pkg.version);
-  const help = run('help');
+  const help = run('help', '--all');
   assert.equal(help.status, 0);
   assert.match(help.stdout, /^tenon \d/);
   assert.match(help.stdout, /用法：tenon <命令>/);

@@ -155,3 +155,21 @@ test('#62 归档页：列出每条验收的证据与依据、本机留着的批�
   assert.match(html, /设计里的启动命令不对/);
   assert.doesNotMatch(html, /无设计文档/);
 });
+
+test('#74 #76 轻量变更重新批准写明改了哪些文件；批准时已在工作区的改动提交后不算批准后的改动', async () => {
+  const { deriveStatus } = await import('../src/status.ts');
+  const { execFileSync } = await import('node:child_process');
+  const root = makeRepo();
+  writeChange(root, ID);
+  write(root, `.tenon/changes/${ID}/change.yaml`, 'schema_version: 1\ntitle: 轻量\naffected_paths: [src/**]\n');
+  write(root, 'src/a.ts', 'export const a = 2;\n'); // 批准时未提交的改动（来自另一个已归档的变更）
+  approve(root, ID);
+  execFileSync('git', ['add', '-A'], { cwd: root });
+  execFileSync('git', ['commit', '-qm', 'other'], { cwd: root });
+  assert.equal(deriveStatus(root, ID).status, 'approved');
+  write(root, 'src/a.ts', 'export const a = 3;\n');
+  execFileSync('git', ['commit', '-qam', 'later'], { cwd: root });
+  assert.equal(deriveStatus(root, ID).status, 'rebase_required');
+  write(root, `.tenon/changes/${ID}/proposal.md`, '# 提案\n\n改了。\n');
+  assert.match(deriveStatus(root, ID).reason, /需要重新批准：改了 .*proposal\.md/);
+});
