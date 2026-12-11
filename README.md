@@ -15,7 +15,7 @@ npm install && npm pack
 ```
 
 ```bash
-npm install -g ./tenon-0.3.0.tgz
+npm install -g ./tenon-0.3.1.tgz
 ```
 
 ```bash
