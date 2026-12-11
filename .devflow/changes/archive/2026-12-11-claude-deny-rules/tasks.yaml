@@ -1,0 +1,11 @@
+schema_version: 1
+tasks:
+  - id: T1
+    title: 禁止规则只写 Edit、只写当前数据目录，升级时撤掉多余规则
+    acceptance:
+      - 新项目（.tenon）运行 tenon init --agents claude 后，settings.json 的 deny 里没有 Write( 开头的规则，也没有 .devflow 规则，有 Edit(/.tenon/specs/**) 和 Edit(/.tenon/changes/**/events.jsonl)
+      - 沿用 .devflow/ 的项目运行 tenon update 后，deny 里只有 .devflow 的 Edit 规则，没有 Write( 规则和 .tenon 规则
+      - 已有旧版 11 条规则加用户自己的 Bash(rm *) 时，tenon update 删掉多余的 6 条，Bash(rm *) 和 3 条命令规则保留
+      - 更新后 tenon doctor 不报 .claude/settings.json 过期；手动删掉一条 Edit 规则后 doctor 报 warn
+      - 回归测试：修复前断言"deny 里没有 Write( 规则"会失败，修复后通过
+      - 全部测试（npm test）通过

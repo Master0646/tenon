@@ -145,5 +145,7 @@ test('AC3 生成的技能、入口说明与规则使用 Tenon 名称；旧版生
   assert.match(entry, /`tenon approve`/);
   assert.deepEqual(entry.match(/devflow/gi), ['devflow'], '只剩旧目录说明里的一处');
   const settings = JSON.parse(readFileSync(join(dir, '.claude/settings.json'), 'utf8'));
-  for (const rule of ['Bash(tenon approve *)', 'Edit(/.tenon/specs/**)', 'Edit(/.devflow/specs/**)']) assert.ok(settings.permissions.deny.includes(rule), rule);
+  for (const rule of ['Bash(tenon approve *)', 'Edit(/.tenon/specs/**)']) assert.ok(settings.permissions.deny.includes(rule), rule);
+  // 新项目只保护自己的数据目录（.tenon）
+  assert.ok(!settings.permissions.deny.some((r: string) => r.includes('.devflow')));
 });

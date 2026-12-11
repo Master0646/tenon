@@ -2,7 +2,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DevflowError } from './core.ts';
+import { DevflowError, dfOf } from './core.ts';
 
 export const AGENTS = ['claude', 'codex'] as const;
 export type Agent = (typeof AGENTS)[number];
@@ -16,21 +16,19 @@ const END = '<!-- tenon:end -->';
 const OLD_BEGIN = /<!-- devflow:begin[^>]*-->/;
 const OLD_END = '<!-- devflow:end -->';
 
-// Claude Code 项目设置中，以 / 开头的路径相对项目根目录
-// 两种数据目录都保护：旧项目沿用 .devflow/
-export const CLAUDE_DENY = [
-  'Bash(tenon approve *)',
-  'Bash(tenon review)',
-  'Bash(tenon review *)',
-  ...['.tenon', '.devflow'].flatMap((d) => [
-    `Edit(/${d}/specs/**)`,
-    `Write(/${d}/specs/**)`,
-    `Edit(/${d}/changes/**/events.jsonl)`,
-    `Write(/${d}/changes/**/events.jsonl)`,
-  ]),
-];
-// 旧版本写入、现在要撤掉的禁止规则：archive 改为 Agent 在独立复核通过后执行
-const CLAUDE_UNDENY = ['Bash(tenon archive *)', 'Bash(devflow archive *)'];
+// Claude Code 项目设置中，以 / 开头的路径相对项目根目录。
+// 文件只写 Edit(...)：Claude Code 的文件权限只认 Edit，它已覆盖所有写文件工具；Write(...) 不生效还会在启动时报警告
+const DATA_DIRS = ['.tenon', '.devflow'];
+const dataRules = (d: string) => [`Edit(/${d}/specs/**)`, `Edit(/${d}/changes/**/events.jsonl)`];
+/** 要写入的禁止规则：只保护项目实际使用的数据目录 */
+export function claudeDeny(root: string): string[] {
+  return ['Bash(tenon approve *)', 'Bash(tenon review)', 'Bash(tenon review *)', ...dataRules(dfOf(root))];
+}
+/** 旧版本写入、现在要撤掉的禁止规则：archive 改为 Agent 在独立复核通过后执行；Write(...) 不生效；另一个数据目录用不上 */
+function claudeUndeny(root: string): string[] {
+  const d = dfOf(root);
+  return ['Bash(tenon archive *)', 'Bash(devflow archive *)', ...DATA_DIRS.flatMap((x) => [`Write(/${x}/specs/**)`, `Write(/${x}/changes/**/events.jsonl)`]), ...DATA_DIRS.filter((x) => x !== d).flatMap(dataRules)];
+}
 
 const CLAUDE_SETTINGS = '.claude/settings.json';
 const CODEX_RULES = '.codex/rules/tenon.rules';
@@ -101,7 +99,7 @@ export function agentDrift(root: string, agent: Agent): string[] {
   // 防线文件：被删或被改时技能还在，但 Agent 越级不再被拦
   if (agent === 'claude') {
     const deny = readJsonObject(join(root, CLAUDE_SETTINGS))?.permissions?.deny;
-    if (!Array.isArray(deny) || CLAUDE_DENY.some((r) => !deny.includes(r)) || CLAUDE_UNDENY.some((r) => deny.includes(r))) drift.push(CLAUDE_SETTINGS);
+    if (!Array.isArray(deny) || claudeDeny(root).some((r) => !deny.includes(r)) || claudeUndeny(root).some((r) => deny.includes(r))) drift.push(CLAUDE_SETTINGS);
   } else {
     const rules = join(root, CODEX_RULES);
     if (!existsSync(rules) || readFileSync(rules, 'utf8') !== readFileSync(join(TPL, 'tenon.rules'), 'utf8')) drift.push(CODEX_RULES);
@@ -151,11 +149,12 @@ export function installAgents(root: string, agents: Agent[]): AgentResult {
 
   if (agents.includes('claude')) {
     const settings = readJsonObject(join(root, CLAUDE_SETTINGS));
-    if (!settings) warnings.push(`${CLAUDE_SETTINGS} 不是合法的 JSON 对象，未写入禁止规则。请手动在 permissions.deny 中加入：${CLAUDE_DENY.join(', ')}`);
+    if (!settings) warnings.push(`${CLAUDE_SETTINGS} 不是合法的 JSON 对象，未写入禁止规则。请手动在 permissions.deny 中加入：${claudeDeny(root).join(', ')}`);
     else {
       settings.permissions ??= {};
-      const deny: unknown[] = (Array.isArray(settings.permissions.deny) ? settings.permissions.deny : []).filter((r: unknown) => !CLAUDE_UNDENY.includes(r as string));
-      settings.permissions.deny = [...deny, ...CLAUDE_DENY.filter((r) => !deny.includes(r))];
+      const undeny = claudeUndeny(root);
+      const deny: unknown[] = (Array.isArray(settings.permissions.deny) ? settings.permissions.deny : []).filter((r: unknown) => !undeny.includes(r as string));
+      settings.permissions.deny = [...deny, ...claudeDeny(root).filter((r) => !deny.includes(r))];
       writeJson(CLAUDE_SETTINGS, settings);
     }
   }

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { CLAUDE_DENY, agentDrift, detectAgents, installAgents, parseAgents, upsertBlock } from '../src/agents.ts';
+import { agentDrift, detectAgents, installAgents, parseAgents, upsertBlock } from '../src/agents.ts';
 import { cli, makeRepo, write } from './fixture.ts';
 
 const read = (dir: string, rel: string) => readFileSync(join(dir, rel), 'utf8');
@@ -38,8 +38,8 @@ test('installAgents：两种 Agent 的技能、入口片段、禁止规则；重
 
   const s = JSON.parse(read(dir, '.claude/settings.json'));
   assert.deepEqual(s.permissions.allow, ['Bash(ls *)']);
-  assert.deepEqual(s.permissions.deny, ['Bash(rm *)', ...CLAUDE_DENY]);
-  assert.ok(!CLAUDE_DENY.some((r) => r.includes('archive')));
+  // 新项目（.tenon）：只有 Edit 规则、只有 .tenon 的规则；Claude Code 不认 Write(...)，写了会在启动时报警告
+  assert.deepEqual(s.permissions.deny, ['Bash(rm *)', 'Bash(tenon approve *)', 'Bash(tenon review)', 'Bash(tenon review *)', 'Edit(/.tenon/specs/**)', 'Edit(/.tenon/changes/**/events.jsonl)']);
   assert.deepEqual(agentDrift(dir, 'claude'), []);
   assert.doesNotMatch(read(dir, '.codex/rules/tenon.rules'), /"archive"\]/);
   assert.match(read(dir, '.codex/rules/tenon.rules'), /forbidden/);
@@ -110,4 +110,18 @@ test('parseAgents 与 CLI update', () => {
   assert.match(cli(dir, 'update').stderr, /没有找到已安装的 Agent/);
   assert.equal(cli(dir, 'update', '--agents', 'codex').status, 0);
   assert.deepEqual(detectAgents(dir), ['codex']);
+});
+
+test('installAgents：沿用 .devflow/ 的项目升级时撤掉 Write(...) 与 .tenon 规则，保留用户规则；doctor 按同一套规则判断', () => {
+  const dir = makeRepo();
+  renameSync(join(dir, '.tenon'), join(dir, '.devflow')); // 改名前初始化的项目
+  const old = ['Bash(tenon approve *)', 'Bash(tenon review)', 'Bash(tenon review *)', ...['.tenon', '.devflow'].flatMap((d) => [`Edit(/${d}/specs/**)`, `Write(/${d}/specs/**)`, `Edit(/${d}/changes/**/events.jsonl)`, `Write(/${d}/changes/**/events.jsonl)`])];
+  write(dir, '.claude/settings.json', JSON.stringify({ permissions: { deny: ['Bash(rm *)', ...old] } }));
+  assert.ok(agentDrift(dir, 'claude').includes('.claude/settings.json'));
+  installAgents(dir, ['claude']);
+  const deny = JSON.parse(read(dir, '.claude/settings.json')).permissions.deny;
+  assert.deepEqual(deny, ['Bash(rm *)', 'Bash(tenon approve *)', 'Bash(tenon review)', 'Bash(tenon review *)', 'Edit(/.devflow/specs/**)', 'Edit(/.devflow/changes/**/events.jsonl)']);
+  assert.deepEqual(agentDrift(dir, 'claude'), []);
+  write(dir, '.claude/settings.json', JSON.stringify({ permissions: { deny: deny.filter((r: string) => r !== 'Edit(/.devflow/specs/**)') } }));
+  assert.ok(agentDrift(dir, 'claude').includes('.claude/settings.json'));
 });

@@ -1,0 +1,11 @@
+schema_version: 1
+title: init 只写 Claude Code 能识别、项目用得上的禁止规则
+affected_paths:
+  - src/agents.ts
+  - test/agents.test.ts
+summary:
+  - 不再写 Write(...) 禁止规则：Claude Code 不认，启动时打出警告；Edit(...) 已覆盖所有写文件工具
+  - 只为项目实际用的数据目录（.tenon 或 .devflow）写规则，新项目不再出现 .devflow 规则
+  - tenon update 撤掉旧版写入的 Write(...) 规则和另一个数据目录的规则，其他规则不动
+  - tenon doctor 按同一套规则判断防线是否过期
+decisions: []
