@@ -226,22 +226,22 @@ devflow 在校验、计算批准哈希和提交门禁中遍历 `.devflow/` 下�
 - THEN 仍输出 B 未开工的警告
 
 ### Requirement: status 显示轮到人的操作
-`devflow status` SHALL 为每个进行中的变更标出当前需要人完成的操作；不需要人操作时 MUST NOT 输出待办。
+`tenon status` SHALL 为每个进行中的变更标出当前需要人完成的操作；不需要人操作时行尾 MUST 显示「← Agent 进行中」。已批准待开工、或复核通过待归档的变更，没有 Agent 在等待且最后一条记录超过 30 分钟时，MUST 视为 Agent 已停下，提示人回到对话。
 
 #### Scenario: 等待批准
-- WHEN 变更状态为 draft 或 rebase_required，运行 `devflow status`
+- WHEN 变更状态为 draft 或 rebase_required，运行 `tenon status`
 - THEN 该行末尾显示「← 待你批准」
 
-#### Scenario: 等待确认人工证据
-- WHEN 变更已开工，有 2 条人工证据已记录但未确认
-- THEN 该行末尾显示「← 待你确认 2 条人工证据」
+#### Scenario: Agent 已停下
+- WHEN 变更已批准、没有 Agent 在运行 `tenon wait`，最后一条记录在 31 分钟前
+- THEN 该行末尾显示「← Agent 已停下：回到对话让它开工」
 
-#### Scenario: 等待归档
-- WHEN 变更状态为 ready_to_archive
-- THEN 该行末尾显示「← 待你归档」
+#### Scenario: Agent 在做
+- WHEN 变更已开工、正在实现，最后一条记录在 2 小时前
+- THEN 该行末尾显示「← Agent 进行中」
 
 #### Scenario: JSON 输出
-- WHEN 运行 `devflow status --json`
+- WHEN 运行 `tenon status --json`
 - THEN 每个进行中的变更带 `todo` 字段，没有待办时为 null
 
 ### Requirement: 影响路径可以指向代码仓库

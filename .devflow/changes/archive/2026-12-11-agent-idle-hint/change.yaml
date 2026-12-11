@@ -1,0 +1,18 @@
+schema_version: 1
+title: Agent 已停下时，status 和审查台改为提示人回到对话
+affected_paths:
+  - src/status.ts
+  - src/render.ts
+  - src/cli.ts
+  - test/workbench-progress.test.ts
+  - test/cli-feedback.test.ts
+summary:
+  - 已批准待开工、或复核通过待归档的变更，没有 Agent 在 tenon wait、且最后一条记录超过 30 分钟时，算"Agent 已停下"
+  - 这时 status 行尾、审查台首页和变更页都改为轮到你：回到对话里让 Agent 继续
+  - 待归档的变更另外提示可以在审查台点「验收并归档」
+  - tenon wait 等待超时退出时，多打印一句给 Agent 转述的话
+  - 实现中的变更不变，长时间没动静仍按现有的"停滞 N 小时"提示
+decisions:
+  - question: 没有 Agent 在等、最后一条记录多久之后算"Agent 已停下"？
+    options: [30 分钟（与 tenon wait 默认超时一致）, 10 分钟]
+    recommend: 30 分钟（与 tenon wait 默认超时一致）

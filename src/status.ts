@@ -8,6 +8,7 @@ import {
   requireChange, requireInit, reviewedFiles, specCaps, worktreeHash, changeSchema, approvalCycle, doneTasks, implementedTasks, sha256, codeRoots, splitPaths, staleLimit, currentAudit, changedSince, fileList, type DevflowEvent,
 } from './core.ts';
 import { loadChangeMeta, loadTasks, validateChange } from './validate.ts';
+import { isWaiting } from './feedback.ts';
 
 export interface ArchivedChange { id: string; status: 'archived'; archived_at: string | null }
 
@@ -125,7 +126,15 @@ export const staleText = (hours: number): string => (hours < 48 ? `停滞 ${hour
 
 /** 这个变更现在轮到人做什么；不需要人时为 null。status 与审查台首页共用。归档由 Agent 在复核通过后做 */
 export function humanTodo(root: string, id: string, st: ChangeStatus): string | null {
-  return st.status === 'draft' || st.status === 'rebase_required' ? '待你批准' : null;
+  if (st.status === 'draft' || st.status === 'rebase_required') return '待你批准';
+  return idle(root, id, st) ? `Agent 已停下：回到对话让它${st.status === 'approved' ? '开工' : '归档'}` : null;
+}
+
+/** 已批准待开工、复核通过待归档时 Agent 是否已停下：没有 tenon wait 在等，最后一条记录超过 30 分钟（与 wait 默认超时一致） */
+function idle(root: string, id: string, st: ChangeStatus): boolean {
+  if (st.status !== 'approved' && st.status !== 'ready_to_archive') return false;
+  const last = readEvents(root, id).at(-1)?.at;
+  return !!last && Date.now() - Date.parse(last) > 30 * 60_000 && !isWaiting(root, id);
 }
 
 /** 审查台首页的工作节点：流程走到哪一步；human 为真表示轮到人操作 */
@@ -135,13 +144,13 @@ export function workNode(root: string, id: string, st: ChangeStatus): { label: s
   switch (st.status) {
     case 'draft': return validateChange(root, id, true).some((i) => i.level === 'error') ? agent('写方案中') : { label: '待你批准', human: true };
     case 'rebase_required': return { label: '待你批准', human: true };
-    case 'approved': return agent('待开工');
+    case 'approved': return idle(root, id, st) ? { label: '等你叫 Agent 开工', human: true } : agent('待开工');
     case 'applying':
       if (st.stage === 'audit') return agent('复核中');
       return agent(st.tasks.implemented !== undefined && st.tasks.implemented === st.tasks.total ? '补证据中' : progress);
     case 'needs_fix': return agent('修复中');
     // 复核已通过：Agent 更新知识页后归档
-    case 'ready_to_archive': return agent('归档准备中');
+    case 'ready_to_archive': return idle(root, id, st) ? { label: '等你叫 Agent 归档', human: true } : agent('归档准备中');
     default: return agent('已归档');
   }
 }

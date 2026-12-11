@@ -1,0 +1,12 @@
+schema_version: 1
+tasks:
+  - id: T1
+    title: 判断 Agent 已停下，status、审查台与 wait 超时给出提示
+    acceptance:
+      - approved 变更没有 Agent 在等、最后一条事件在 31 分钟前时，tenon status 行尾是"← Agent 已停下：回到对话让它开工"，status --json 的 todo 同为这句；工作节点为「等你叫 Agent 开工」且 human 为真
+      - ready_to_archive 变更同样条件下，行尾是"← Agent 已停下：回到对话让它归档"，工作节点为「等你叫 Agent 归档」，变更页待办提到「验收并归档」
+      - 有 Agent 在 tenon wait（等待标记的进程活着）时，即使最后一条事件早于 30 分钟，仍显示"Agent 进行中"和原来的工作节点
+      - 最后一条事件在 30 分钟以内时，显示不变（approved 为「待开工」，ready_to_archive 为「归档准备中」）
+      - applying 变更最后一条事件在 2 小时前时，仍显示"Agent 进行中"和实现中节点
+      - tenon wait --timeout 1 超时退出时输出"请告诉用户"那一句，退出码仍为 1
+      - 全部测试（npm test）和类型检查通过

@@ -1,5 +1,5 @@
 {
-  "devflow-cli/spec.md": "sha256:0efedef428b00813636afcc0af5160b02c112ae56b23727b01c50f4391f8f0e7",
+  "devflow-cli/spec.md": "sha256:ff03530d76c077df0b2a6ac6beaec9e81e87fe7ff25b08be7cf24dd30bdf99af",
   "evidence-workflow/spec.md": "sha256:51d04386c571a7ac2fd5dc6089b9917635590765bf58917365b0ffaebebffb49",
-  "review-workbench/spec.md": "sha256:ebef2a64cb1a11bbbbc13b3802d476a900c404b6ed25bdf2043749a476a398bc"
+  "review-workbench/spec.md": "sha256:5ddf2a3db17796ecba15a25c7863e9524a29d92b990685939a38524378b31423"
 }

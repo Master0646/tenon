@@ -121,9 +121,9 @@ function commitsPanel(root: string, moved: { rel: string; base: string; files: s
 const STAGES: [stage: string, nodes: string[]][] = [
   ['方案', ['写方案中']],
   ['批准', ['待你批准']],
-  ['实现', ['待开工', '实现中']],
+  ['实现', ['等你叫 Agent 开工', '待开工', '实现中']],
   ['验证与证据', ['补证据中', '复核中', '修复中']],
-  ['归档', ['归档准备中']],
+  ['归档', ['等你叫 Agent 归档', '归档准备中']],
 ];
 
 /** 一行表格：之前的段打勾，当前段加粗并写出工作节点 */
@@ -144,6 +144,8 @@ export function when(at: string): string {
 
 export function todoText(node: { label: string; human: boolean }, decisions: number): string {
   if (node.label === '待你批准') return decisions ? `选好 ${decisions} 个待拍板事项后点批准` : '看完方案后点批准';
+  if (node.label === '等你叫 Agent 开工') return 'Agent 已停下：回到对话让它开工';
+  if (node.label === '等你叫 Agent 归档') return 'Agent 已停下：回到对话让它归档，或在下方点「验收并归档」';
   return `现在不需要你操作：Agent 当前在「${node.label}」`;
 }
 

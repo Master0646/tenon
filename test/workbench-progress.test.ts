@@ -1,9 +1,11 @@
 // 审查台：工作节点、已归档列表与只读页、状态接口与提示后刷新
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { recordEvidence } from '../src/evidence.ts';
+import { markWaiting } from '../src/feedback.ts';
 import { applyStart, taskDone } from '../src/exec.ts';
 import { buildDraft } from '../src/render.ts';
 import { reviewServer } from '../src/review.ts';
@@ -172,5 +174,44 @@ test('AC3 不再定时整页刷新；state 的 v 在追加事件、改被审文�
 
     assert.equal((await fetch(`${origin}/wrong/state`)).status, 404);
     assert.equal((await fetch(`${origin}/wrong/c/${ID}/state`)).status, 404);
+  } finally { server.close(); }
+});
+
+/** 把事件时间整体往前挪 minutes 分钟：模拟 Agent 在最后一条记录后停下 */
+function age(dir: string, minutes: number): void {
+  const f = join(dir, `.tenon/changes/${ID}/events.jsonl`);
+  const lines = readFileSync(f, 'utf8').trim().split('\n').map((l) => {
+    const e = JSON.parse(l);
+    return JSON.stringify({ ...e, at: new Date(Date.parse(e.at) - minutes * 60_000).toISOString() });
+  });
+  writeFileSync(f, lines.join('\n') + '\n');
+}
+
+test('Agent 已停下：待开工、待归档超过 30 分钟且没人在等时轮到人；有 Agent 在等或 30 分钟内照旧；实现中不受影响', async () => {
+  const dir = repo();
+  approve(dir, ID);
+  age(dir, 10);
+  assert.deepEqual(node(dir), { label: '待开工', human: false });
+  age(dir, 21);
+  assert.deepEqual(node(dir), { label: '等你叫 Agent 开工', human: true });
+  const release = markWaiting(dir, ID); // 本测试进程活着，算有 Agent 在等
+  assert.deepEqual(node(dir), { label: '待开工', human: false });
+  release();
+
+  applyStart(dir, ID);
+  age(dir, 120);
+  assert.deepEqual(node(dir), { label: '实现中（任务 0/2）', human: false });
+
+  for (const [t, ac] of [['T1', 'AC1'], ['T2', 'AC2']]) { manual(dir, t, ac); taskDone(dir, ID, t); }
+  audit(dir, ID);
+  assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
+  assert.deepEqual(node(dir), { label: '归档准备中', human: false });
+  age(dir, 60);
+  assert.deepEqual(node(dir), { label: '等你叫 Agent 归档', human: true });
+  assert.match(buildDraft(dir, ID).draft, /Agent 已停下：回到对话让它归档，或在下方点「验收并归档」/);
+
+  const { server, text } = await start(dir);
+  try {
+    assert.match(await text('/'), /轮到你 <small>1<\/small>[\s\S]*<p class="df-slip-node"><b>等你叫 Agent 归档<\/b>/);
   } finally { server.close(); }
 });

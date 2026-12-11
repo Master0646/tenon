@@ -1,7 +1,7 @@
 // 体验反馈第 2 批：approve 提示、init 检测 Agent、审查页验证命令、status --all、validate 图语法、空知识页提醒
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { check } from '../src/check.ts';
@@ -185,4 +185,30 @@ test('status 行尾标出轮到谁：只有批准轮到人；复核、归档都�
   assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
   assert.equal(todo(), null);
   assert.match(line()[0], /  ← Agent 进行中$/);
+});
+
+test('status：已批准或待归档、没人在等、最后记录超过 30 分钟时提示回到对话；wait 超时让 Agent 告诉用户', async () => {
+  const { approve } = await import('../src/status.ts');
+  const { markWaiting } = await import('../src/feedback.ts');
+  const dir = makeRepo();
+  writeChange(dir, ID);
+  const f = join(dir, `.tenon/changes/${ID}/events.jsonl`);
+  const age = (minutes: number) => writeFileSync(f, readFileSync(f, 'utf8').trim().split('\n')
+    .map((l) => { const e = JSON.parse(l); return JSON.stringify({ ...e, at: new Date(Date.parse(e.at) - minutes * 60_000).toISOString() }); }).join('\n') + '\n');
+  const line = () => cli(dir, 'status').stdout.trim();
+  const json = () => JSON.parse(cli(dir, 'status', '--json').stdout)[0].todo;
+
+  approve(dir, ID);
+  age(31);
+  assert.match(line(), /  ← Agent 已停下：回到对话让它开工$/);
+  assert.equal(json(), 'Agent 已停下：回到对话让它开工');
+  const release = markWaiting(dir, ID);
+  assert.match(line(), /  ← Agent 进行中$/);
+  assert.equal(json(), null);
+  release();
+
+  const r = cli(dir, 'wait', ID, '--timeout', '1');
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /等待超时/);
+  assert.match(r.stdout, /已停止等待；请告诉用户：批准后回到对话说一声/);
 });

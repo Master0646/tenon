@@ -410,6 +410,7 @@ async function dispatch(): Promise<number> {
           }
           if (Date.now() >= deadline) {
             console.log(`等待超时：${id} 还没有新的人工操作（批准、归档或批注）`);
+            console.log('已停止等待；请告诉用户：批准后回到对话说一声');
             return 1;
           }
           await sleep(2000);
