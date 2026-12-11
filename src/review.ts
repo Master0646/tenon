@@ -349,7 +349,7 @@ const LAYOUT_SCRIPT = `<script>
   review();
   first.classList.add('df-moved');
   head.after(nav);
-  const SHORT = { 方案要点与影响范围: '要点', 批准后的提交: '提交', 验收矩阵: '验收', 规范增量: '规范', 任务与依赖: '任务', 被审文件与内容哈希: '文件' };
+  const SHORT = { 方案要点与影响范围: '要点', 批准后的提交: '提交', 批注后的改动: '改动', 验收矩阵: '验收', 验收方式: '验收', 规范增量: '规范', 任务与依赖: '任务', 被审文件与内容哈希: '文件' };
   const panels = [...doc.querySelectorAll('.am-panel[id]')].filter((p) => !p.classList.contains('df-moved'));
   const links = panels.map((p) => {
     const h2 = p.querySelector('h2');
@@ -449,6 +449,10 @@ const BAR_SCRIPT = `<script>
         wait.textContent = j.waiting ? 'Agent 正在等待' : '没有 Agent 在等待';
       }
       if (j.v !== bar.dataset.v) { tip.hidden = false; clearInterval(timer); }
+      // 被审文件变了：这一页批不了，批准按钮先变灰，不等人点了才报「页面已过期」
+      if (j.hash && j.hash !== bar.dataset.hash) for (const b of document.querySelectorAll('[data-df="approve"]')) {
+        b.disabled = true; b.dataset.stale = ''; b.textContent = '方案已更新，刷新后再批准';
+      }
     } catch { /* 审查台停了：不提示 */ }
   }, 5000);
   // 确认批准之前又改了拍板或理由：按钮复原，重新核对
@@ -465,6 +469,7 @@ const BAR_SCRIPT = `<script>
     const b = e.target.closest && e.target.closest('[data-df]');
     if (!b) return;
     const a = b.dataset.df;
+    if (a === 'approve' && 'stale' in b.dataset) return say('方案已更新：刷新页面，看过最新内容后再批准', true);
     if (a === 'approve' && Number(document.documentElement.dataset.dfNotes || 0) > 0) return say('还有没发送的批注：先发送或删除，再批准', true);
     // 待拍板事项按顺序提交选中项的序号（没选的用推荐项）和理由。
     // 有待拍板事项时点两次：第一次在消息栏写出将记录的结论和理由，人核对后再点一次才批准
@@ -915,7 +920,7 @@ async function handleProject(root: string, base: string, version: string, parts:
   }
   if (req.method === 'GET' && parts.length === 3 && parts[2] === 'state') {
     requireChange(root, id);
-    return send(res, 200, 'application/json', JSON.stringify({ v: changeVersion(root, id), waiting: isWaiting(root, id) }));
+    return send(res, 200, 'application/json', JSON.stringify({ v: changeVersion(root, id), waiting: isWaiting(root, id), hash: hashFiles(root, reviewedFiles(root, id)) }));
   }
   if (post && parts.length === 3 && parts[2] === 'feedback') {
     requireChange(root, id);

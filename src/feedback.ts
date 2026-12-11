@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { dfOf, DevflowError } from './core.ts';
+import { dfOf, DevflowError, hashFiles, reviewedFiles } from './core.ts';
 
 export interface FeedbackItem { panel: string; quote: string; note: string }
 export interface Feedback { at: string; hash: string; items: FeedbackItem[] }
@@ -31,12 +31,27 @@ export function saveFeedback(root: string, id: string, body: Record<string, unkn
   });
   const at = new Date().toISOString();
   mkdirSync(dir(root, id), { recursive: true });
+  // 记下人发批注时看到的这一版被审文件，Agent 改完后审查页据此列出「批注后的改动」
+  try {
+    const files = reviewedFiles(root, id);
+    if (hashFiles(root, files) === hash) {
+      mkdirSync(join(dir(root, id), 'versions'), { recursive: true });
+      writeFileSync(versionFile(root, id, hash), JSON.stringify(Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), 'utf8')]))));
+    }
+  } catch { /* 记不下只是少一个差异面板，批注照常保存 */ }
   // 文件名按时间排序；随机后缀防同一毫秒的两次发送互相覆盖
   writeFileSync(join(dir(root, id), `${at.replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}.json`), JSON.stringify({ at, hash, items } satisfies Feedback));
   return items.length;
 }
 
-const unreadFiles = (root: string, id: string): string[] =>
+const versionFile = (root: string, id: string, hash: string) => join(dir(root, id), 'versions', `${hash.replace(/^sha256:/, '').replace(/[^0-9a-f]/g, '')}.json`);
+
+/** 发批注时记下的被审文件内容（路径 → 文本）；没记过或读不了时为 null */
+export function feedbackVersion(root: string, id: string, hash: string): Record<string, string> | null {
+  try { return JSON.parse(readFileSync(versionFile(root, id, hash), 'utf8')); } catch { return null; }
+}
+
+const unreadFiles =(root: string, id: string): string[] =>
   existsSync(dir(root, id)) ? readdirSync(dir(root, id)).filter((f) => f.endsWith('.json')).sort() : [];
 
 export const unreadCount = (root: string, id: string): number =>

@@ -82,7 +82,7 @@ test('evidence: code changes keep existing proof but flag it for review at archi
   assert.deepEqual(row.changed_files, ['backend/access.test.ts']);
   assert.match(row.reason ?? '', /^记录后改过 backend\/access\.test\.ts，归档前请复核$/);
   // 审查页的验收矩阵：有效证据的说明列写出改了哪个文件（原来是空的）
-  assert.match(buildDraft(root, ID).draft, /\| 有效 \| [^|]+ \| 记录后改过 backend\/access\.test\.ts，归档前请复核 \|/);
+  assert.match(buildDraft(root, ID).draft, /\| 待复核 \| [^|]+ \| 记录后改过 backend\/access\.test\.ts，归档前请复核 \|/);
   recordEvidence(root, ID, automatic);
   assert.equal(evidenceMatrix(root, ID)[0].code_changed, undefined);
 });

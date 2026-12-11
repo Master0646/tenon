@@ -198,6 +198,8 @@ export function evidenceMatrix(root: string, id: string): EvidenceRow[] {
   const all = readEvents(root, id);
   const hash = worktreeHash(root, id);
   const globs = loadChangeMeta(root, id)?.affected_paths ?? [];
+  // 任务声明了 evidence_scope 时只看它的路径：改了别的任务的文件，不标这个任务的证据
+  const scopes = new Map(loadTasks(root, id).map((t) => [t.id, t.evidence_scope?.paths]));
   return conditions(root, id).map(({ task, condition }) => {
     const row: EvidenceRow = { task, acceptance: condition.id, text: condition.text, method: condition.method, status: 'missing', reason: '缺少本轮验收证据', log_check: '—' };
     const event = all.findLast((e) => e.type === 'evidence-recorded' && e.task === task && e.acceptance === condition.id);
@@ -212,7 +214,7 @@ export function evidenceMatrix(root: string, id: string): EvidenceRow[] {
     if (event.approval_id !== cycle.approval_id && event.condition_hash !== conditionHash(root, condition)) return { ...row, status: 'stale', reason: '验收条件已变化，需要重新记录' };
     if (event.worktree_hash !== hash) {
       // 只改了影响路径以外的文件（如文档）不标；列不出文件时按有改动标
-      const files = changedSince(root, event.worktree_hash, hash, globs);
+      const files = changedSince(root, event.worktree_hash, hash, scopes.get(task) ?? globs);
       if (files === null || files.length) row.code_changed = true;
       if (files?.length) row.changed_files = files;
     }

@@ -1,5 +1,6 @@
 // tenon render：把被审文件确定性地拼成 am 草稿，再交给随包附带的 am 渲染为离线 HTML
 import { evidenceMatrix } from './evidence.ts';
+import { feedbackVersion, listFeedback } from './feedback.ts';
 import { approvalDiff, decisionAnswers, movedSinceApproval } from './status.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -8,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { dfOf, DevflowError, approvalCycle, changeRel, git, hashFiles, parseEvents, reviewedFiles, sha256, specCaps, type DevflowEvent, type Issue } from './core.ts';
+import { dfOf, DevflowError, approvalCycle, changeRel, changeSchema, git, hashFiles, parseEvents, reviewedFiles, sha256, specCaps, type DevflowEvent, type Issue } from './core.ts';
 import { parseDelta } from './spec.ts';
 import { deriveStatus, workNode } from './status.ts';
 import { offlineBar, paperStyle } from './review-style.ts';
@@ -126,9 +127,10 @@ const STAGES: [stage: string, nodes: string[]][] = [
 ];
 
 /** 一行表格：之前的段打勾，当前段加粗并写出工作节点 */
-export function progressRow(label: string): string {
+export function progressRow(label: string, lite = false): string {
   const at = STAGES.findIndex(([, nodes]) => nodes.some((n) => label.startsWith(n)));
-  const cells = STAGES.map(([stage], i) => (i < at ? `✓ ${stage}` : i === at ? `**${stage}**` : stage));
+  // 轻量变更不录证据：第 4 站只叫「验证」
+  const cells = STAGES.map(([s]) => (lite && s === '验证与证据' ? '验证' : s)).map((stage, i) => (i < at ? `✓ ${stage}` : i === at ? `**${stage}**` : stage));
   const marks = STAGES.map((_, i) => (i === at ? `**${cell(label)}**` : ' '));
   return `| ${cells.join(' | ')} |\n| ${STAGES.map(() => '---').join(' | ')} |\n| ${marks.join(' | ')} |`;
 }
@@ -159,12 +161,15 @@ const taskCards = (tasks: TaskDef[]): string[] => {
     groups.set(key, group);
   }
   return [...groups.values()].map((group) => {
+    // 不属于功能分组的任务自成一组，组标题就是任务标题：只写一次，带上任务编号
+    const solo = group.tasks.length === 1 && !group.tasks[0].feature;
     const cards = group.tasks.map((t) => {
-  const head = `**${t.id} ${escapeInline(t.title.replace(/\n/g, ' '))}**${t.depends_on?.length ? `　依赖：${t.depends_on.join(', ')}` : ''}`;
+  const deps = t.depends_on?.length ? `依赖：${t.depends_on.join(', ')}` : '';
+  const head = solo ? deps : `**${t.id} ${escapeInline(t.title.replace(/\n/g, ' '))}**${deps ? `　${deps}` : ''}`;
   const acc = t.acceptance?.length ? t.acceptance.map((a) => `- ${escapeInline((typeof a === 'string' ? a : `${a.id}: ${a.text}`).replace(/\n/g, ' '))}`).join('\n') : '（未写验收条件）';
-  return `${head}\n\n${acc}`;
+  return head ? `${head}\n\n${acc}` : acc;
     });
-    return `### ${escapeInline(group.title)}\n\n${cards.join('\n\n')}`;
+    return `### ${solo ? `${group.tasks[0].id} ` : ''}${escapeInline(group.title.replace(/\n/g, ' '))}\n\n${cards.join('\n\n')}`;
   });
 };
 
@@ -200,6 +205,8 @@ export function buildDraft(root: string, id: string): { draft: string; hash: str
   const hash = hashFiles(root, reviewedFiles(root, id));
   const meta = loadChangeMeta(root, id);
   const st = deriveStatus(root, id);
+  // 轻量变更（tenon new --lite）：v1 格式、不写 design、不录证据。这两块不出空面板
+  const lite = changeSchema(root, id) === 1 && !existsSync(join(root, base, 'design.md'));
 
   const panels: string[] = [];
   const diff = approvalDiff(root, id);
@@ -219,7 +226,7 @@ export function buildDraft(root: string, id: string): { draft: string; hash: str
   const todo = node.label === '待你批准'
     ? `${decisions.length ? `选好 ${decisions.length} 个待拍板事项后批准` : '看完方案后批准'}：在审查台（tenon review）里点「批准此版本」，或在终端运行面板 E 里的批准命令${decisions.length ? '（终端批准按推荐项记录）' : ''}`
     : todoText(node, decisions.length);
-  panels.push(`## 进展与待办\n${progressRow(node.label)}\n\n**要你做什么**：${escapeInline(todo)}\n\n### ${settled ? '已拍板' : '待你拍板'}（${decisions.length} 项）\n\n${asks.join(settled ? '\n' : '\n\n') || '没有需要你拍板的事项。'}`);
+  panels.push(`## 进展与待办\n${progressRow(node.label, lite)}\n\n**要你做什么**：${escapeInline(todo)}\n\n### ${settled ? '已拍板' : '待你拍板'}（${decisions.length} 项）\n\n${asks.join(settled ? '\n' : '\n\n') || '没有需要你拍板的事项。'}`);
   panels.push(`## 方案要点与影响范围\n### 方案要点\n\n${points}\n\n### 影响范围\n\n${meta?.affected_paths.map((p) => `- \`${p.replace(/`/g, '')}\``).join('\n') || '- 未填写'}`);
 
   // 批准后有提交改动了影响路径：列出这些提交和文件差异，人据此判断方案是否还成立
@@ -228,13 +235,32 @@ export function buildDraft(root: string, id: string): { draft: string; hash: str
   if (moved.length) panels.push(commitsPanel(root, moved));
 
   // 重新批准：只列改动的行；没改的面板在标题上注明，可以不再看
-  const changed = diff.available ? diff.files : [];
+  let changed = diff.available ? diff.files : [];
+  let sameText = ' · 与上次批准相同';
   if (changed.length) panels.push(`## 批准差异（${changed.length} 个文件，相对上次批准）\n${changed.map((f) => `### ${cell(f.path)}\n\n${lineDiff(f.before, f.after)}`).join('\n\n')}`);
-  const same = (...match: string[]) => (changed.length && !changed.some((f) => match.some((m) => f.path.startsWith(`${base}/${m}`))) ? ' · 与上次批准相同' : '');
+  else {
+    // 上次批准之后人发过批注、Agent 又改了方案：相对人发批注时看到的那一版列出改动，不用从头再读
+    const last = listFeedback(root, id).at(-1);
+    const approvedAt = approvalCycle(root, id).approved?.at ?? '';
+    const seen = last && last.hash !== hash && last.at > approvedAt ? feedbackVersion(root, id, last.hash) : null;
+    if (last && seen) {
+      const now = reviewedFiles(root, id);
+      changed = [...new Set([...Object.keys(seen), ...now])].sort()
+        .map((path) => ({ path, before: seen[path] ?? null, after: now.includes(path) ? readFileSync(join(root, path), 'utf8') : null }))
+        .filter((f) => f.before !== f.after);
+      sameText = ' · 批注后未改';
+      if (changed.length) panels.push(`## 批注后的改动（${changed.length} 个文件，相对你 ${when(last.at)} 发批注时的版本）\n${changed.map((f) => `### ${cell(f.path)}\n\n${lineDiff(f.before, f.after)}`).join('\n\n')}`);
+    }
+  }
+  const same = (...match: string[]) => (changed.length && !changed.some((f) => match.some((m) => f.path.startsWith(`${base}/${m}`))) ? sameText : '');
   const valid = matrix.filter((e) => e.status === 'valid').length;
   const changedAfter = matrix.filter((e) => e.code_changed).length;
-  if (!matrix.length) panels.push('## 验收矩阵\n这个变更没有需要登记证据的验收条件。');
-  else panels.push(`## 验收矩阵\n证据齐全 ${valid}/${matrix.length}${changedAfter ? `，其中 ${changedAfter} 条记录后代码有改动` : ''}。人工证据不单独确认：归档即认可下表全部内容，请在归档前逐条核对依据\n\n| 验收条件 | 状态 | 依据 | 说明 |\n| --- | --- | --- | --- |\n${matrix.map((e) => `| ${cell(e.task + ' / ' + e.acceptance + ' ' + e.text)} | ${MATRIX_STATUS[e.status]} | ${cell(e.basis ?? (e.method === 'manual' ? '人工' : '自动'))} | ${cell(e.reason ?? '')} |`).join('\n')}`);
+  const auto = matrix.filter((e) => e.method === 'automated').length;
+  if (lite) panels.push('## 验收方式\n轻量变更不逐条登记证据：D 面板里的验收条件由 Agent 实现时自测，再由独立复核者逐条核对，复核通过才能归档。');
+  else if (!matrix.length) panels.push('## 验收矩阵\n这个变更没有需要登记证据的验收条件。');
+  // 批准前还没开工，缺证据是必然的：只说之后怎么登记，不列一片「缺证据」
+  else if (!settled && !valid) panels.push(`## 验收矩阵（批准后登记）\n批准后 Agent 实现时逐条登记证据，现在不用看。共 ${matrix.length} 条：自动 ${auto} 条（归档时运行检查）、人工 ${matrix.length - auto} 条（Agent 实际操作后记录观察）；条件原文见 D 面板。`);
+  else panels.push(`## 验收矩阵\n证据齐全 ${valid}/${matrix.length}${changedAfter ? `，其中 ${changedAfter} 条记录后代码有改动` : ''}。人工证据不单独确认：归档即认可下表全部内容，请在归档前逐条核对依据\n\n| 验收条件 | 状态 | 依据 | 说明 |\n| --- | --- | --- | --- |\n${matrix.map((e) => `| ${cell(e.task + ' / ' + e.acceptance + ' ' + e.text)} | ${e.status === 'valid' && e.code_changed ? '待复核' : MATRIX_STATUS[e.status]} | ${cell(e.basis ?? (e.method === 'manual' ? '人工' : '自动'))} | ${cell(e.reason ?? '')} |`).join('\n')}`);
 
   const proposal = read(`${base}/proposal.md`);
   panels.push(`## A 提案（${proposal.split('\n').filter((l) => /^\s*[-*]\s/.test(l)).length} 条${same('proposal.md')}）\n${toPanelBody(proposal, `${base}/proposal.md`, problems) || '（空）'}`);
@@ -249,7 +275,9 @@ export function buildDraft(root: string, id: string): { draft: string; hash: str
   const design = read(`${base}/design.md`);
   const sections = design.split('\n').filter((l) => /^##\s/.test(l)).length;
   const diagrams = diagramBlocks(design, '').length;
-  panels.push(`## C 设计（${sections} 节 · ${diagrams} 张图${same('design.md')}）\n${toPanelBody(design, `${base}/design.md`, problems) || '（无设计文档）'}`);
+  // 字母 C 必须占住：渲染器会把空出的字母分给后面不带字母的面板（如「进展与待办」），那块就被当成细节面板折叠
+  panels.push(lite ? `## C 设计（轻量变更不写）\n轻量变更不写设计文档：要点见上方「方案要点」，做法见 D 任务。`
+    : `## C 设计（${sections} 节 · ${diagrams} 张图${same('design.md')}）\n${toPanelBody(design, `${base}/design.md`, problems) || '（无设计文档）'}`);
 
   // 任务：每个任务一段（验收条件逐条列出）+ 由 depends_on 生成的依赖图
   const tasks = loadTasks(root, id);
@@ -504,7 +532,7 @@ const FOLD = `<style>${paperStyle}
     if (/^待你/.test(stages.querySelector('td strong')?.textContent || '')) stages.dataset.human = '';
   }
   // 验收矩阵的状态格按有效、缺证据、已过期、无效着色
-  const EV = { 有效: 'valid', 缺证据: 'missing', 已过期: 'stale', 无效: 'invalid' };
+  const EV = { 有效: 'valid', 待复核: 'stale', 缺证据: 'missing', 已过期: 'stale', 无效: 'invalid' };
   for (const td of document.querySelectorAll('.am-md td')) { const k = EV[td.textContent.trim()]; if (k) td.dataset.ev = k; }
   for (const p of document.querySelectorAll('.am-panel')) {
     if (!/^panel-[A-E]$/.test(p.id)) continue;
@@ -539,7 +567,11 @@ const relabel = (html: string): string =>
   html.replace(/<button class="am-btn am-btn--reply"[^>]*>回复<\/button>/, (m) => m.replaceAll('回复', '批注').replaceAll('&quot;评论&quot;', '&quot;批注&quot;'));
 
 export function decorate(html: string, extra = ''): string {
-  html = relabel(html);
+  // 渲染器的署名行带着第三方仓库链接和「Star on GitHub」：审批页只写由 Tenon 生成和生成时间
+  html = relabel(html).replace(/<p class="am-colophon">[\s\S]*?<\/p>/, (m) => {
+    const at = /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.exec(m)?.[0];
+    return `<p class="am-colophon">由 Tenon 生成${at ? ` · ${at}` : ''}</p>`;
+  });
   const i = html.lastIndexOf('</body>');
   if (i < 0) return html;
   const added = FOLD + extra;
@@ -598,14 +630,39 @@ export function renderArchived(root: string, id: string, extra = ''): string {
   const summary = (Array.isArray(meta.summary) ? meta.summary : []).map((s: unknown) => `- ${escapeInline(str(s).replace(/\n/g, ' '))}`);
   const archivedAt = events.findLast((e) => e.type === 'archived')?.at;
   const panels = [`## 概要\n归档时间：${archivedAt ? when(archivedAt) : '未知'}\n\n### 拍板结论\n\n${decisions.join('\n') || '没有待拍板事项。'}\n\n### 方案要点\n\n${summary.join('\n') || '- （未填写）'}`];
+  // 归档即认可的那些证据：每条验收用的是哪条记录、依据是什么
+  const tasks = (Array.isArray(yaml('tasks.yaml').tasks) ? yaml('tasks.yaml').tasks : []).filter((t: any) => t && typeof t.id === 'string' && typeof t.title === 'string');
+  const conds = tasks.flatMap((t: any) => (Array.isArray(t.acceptance) ? t.acceptance : []).filter((a: any) => a && typeof a.id === 'string').map((a: any) => ({ task: t.id as string, id: a.id as string, text: str(a.text) })));
+  const proof = conds.map((c: { task: string; id: string; text: string }) => {
+    const e = events.findLast((x) => x.type === 'evidence-recorded' && x.task === c.task && x.acceptance === c.id);
+    if (e?.type !== 'evidence-recorded') return `| ${cell(`${c.task} / ${c.id} ${c.text}`)} | 无记录 | — |`;
+    const basis = e.kind === 'automated'
+      ? `自动：${e.test ?? ''}${e.log_quote ? `；日志「${e.log_quote}」` : ''}${e.fails_without_fix ? `；撤掉修复时失败「${e.fails_without_fix}」` : ''}`
+      : `人工：${e.procedure ?? ''} → ${e.observed ?? ''}`;
+    return `| ${cell(`${c.task} / ${c.id} ${c.text}`)} | ${cell(e.summary)} | ${cell(basis)} |`;
+  });
+  panels.push(conds.length
+    ? `## 验收证据（${conds.length} 条）\n归档时认可的证据：\n\n| 验收条件 | 摘要 | 依据 |\n| --- | --- | --- |\n${proof.join('\n')}`
+    : '## 验收证据\n这个变更不逐条登记证据（轻量或旧格式）：验收条件见 D 面板，复核结论见概要。');
+  // 批注不进仓库（存在本机 runtime/ 下）：本机还留着就列出来，打回方案的意见事后也查得到
+  const notes = listFeedback(root, id);
+  if (notes.length) panels.push(`## 批注记录（${notes.reduce((n, f) => n + f.items.length, 0)} 条，只存在本机）\n${notes.map((f) => `### ${when(f.at)}${f.read ? '' : '（Agent 未读）'}\n\n${f.items.map((it) => `- ${it.quote ? `${cell(it.panel)}「${cell(it.quote)}」：` : ''}${cell(it.note)}`).join('\n')}`).join('\n\n')}`);
   panels.push(`## A 提案\n${toPanelBody(read('proposal.md'), `${base}/proposal.md`, problems) || '（空）'}`);
   const specDir = join(root, base, 'specs');
   const caps = existsSync(specDir) ? readdirSync(specDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort() : [];
   const count = { added: 0, modified: 0, removed: 0 };
   panels.push(`## B 规范增量\n${specBody(caps.map((cap) => ({ cap, rel: `${base}/specs/${cap}/spec.md`, text: read(`specs/${cap}/spec.md`), isNew: false })), problems, count) || '本变更不修改任何行为规范。'}`);
-  panels.push(`## C 设计\n${toPanelBody(read('design.md'), `${base}/design.md`, problems) || '（无设计文档）'}`);
-  const tasks = (Array.isArray(yaml('tasks.yaml').tasks) ? yaml('tasks.yaml').tasks : []).filter((t: any) => t && typeof t.id === 'string' && typeof t.title === 'string');
+  const design = read('design.md');
+  panels.push(design ? `## C 设计\n${toPanelBody(design, `${base}/design.md`, problems)}` : '## C 设计（没有设计文档）\n这个变更没写设计文档（轻量变更不写）。');
   panels.push(`## D 任务\n${taskCards(tasks).join('\n\n') || '（无任务）'}`);
+  const notesMd = read('execution.md');
+  if (notesMd.trim()) {
+    // 实施笔记不经 validate：有审查页不允许的写法时按纯文本贴出，不让整页打不开
+    const bad: Problem[] = [];
+    const body = toPanelBody(notesMd, `${base}/execution.md`, bad);
+    const fence = '`'.repeat(Math.max(3, ...(notesMd.match(/`+/g) ?? []).map((m) => m.length + 1)));
+    panels.push(`## 实施笔记\n${bad.length ? `${fence}text\n${notesMd.trim()}\n${fence}` : body}`);
+  }
   // 显式占用 E：渲染器给不带字母的面板顺延编号，概要因此落在 F，不被折叠脚本（只收起 A–E）收起
   panels.push(`## E 事件时间线（${events.length} 条）\n${events.length ? `| 时间 | 事件 | 操作人 |\n| --- | --- | --- |\n${events.map((e) => `| ${cell(e.at)} | ${cell(`${EVENT_NAME[e.type] ?? e.type}（${e.type}）`)} | ${cell('actor' in e && typeof e.actor === 'string' ? e.actor : '—')} |`).join('\n')}` : '没有事件记录。'}`);
   // 与进行中的变更一样：有不允许的写法就不出页面，并指出位置

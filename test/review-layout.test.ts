@@ -48,8 +48,8 @@ test('审查页：规范按场景表、任务逐条列出验收条件、带哈�
   write(dir, `.tenon/changes/${ID}/tasks.yaml`, 'schema_version: 1\ntasks:\n  - id: T1\n    title: 定义角色\n    acceptance:\n      - 甲\n      - 乙\n      - 丙\n  - id: T2\n    title: 接口加判断\n    depends_on: [T1]\n');
   const { draft, hash } = buildDraft(dir, ID);
   assert.match(draft, /\| 普通用户访问 \| USER 角色请求 \/api\/users \| 返回 403 \|/);
-  assert.match(draft, /\*\*T1 定义角色\*\*\n\n- 甲\n- 乙\n- 丙/);
-  assert.match(draft, /\*\*T2 接口加判断\*\*　依赖：T1\n\n（未写验收条件）/);
+  assert.match(draft, /### T1 定义角色\n\n- 甲\n- 乙\n- 丙/);
+  assert.match(draft, /### T2 接口加判断\n\n依赖：T1\n\n（未写验收条件）/);
   assert.match(draft, /\[T1 定义角色\] -> \[T2 接口加判断\]/);
   assert.ok(draft.includes(`tenon approve ${ID} --hash ${hash.slice(7, 19)}`));
   assert.ok(existsSync(render(dir, ID).file));
