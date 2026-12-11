@@ -98,7 +98,8 @@ test('拍板：批准时记下理由；重新批准时页面带上次的结论�
     assert.equal(readEvents(dir, ID).length, 0);
     const fresh = await (await fetch(`${origin}/${TOKEN}/c/${ID}`)).text();
     assert.doesNotMatch(fresh, /data-last=/); // 没批准过：按推荐项预选
-    assert.match(fresh, /<div class="df-ask-warn" hidden><p><\/p><button type="button" data-fb="decide">发给 Agent 改方案<\/button><\/div><div class="df-stamp">/);
+    assert.match(fresh, /<div class="df-ask-warn" hidden><p><\/p><button type="button" data-fb="decide">发给 Agent 改方案<\/button><\/div>/);
+    assert.doesNotMatch(fresh, /class="df-stamp"|class="df-sign"/);
     assert.match(buildDraft(dir, ID).draft, /或在终端运行面板 E 里的批准命令（终端批准按推荐项记录）[\s\S]*- 终端：复制下面的命令运行。待拍板事项按推荐项记录，要选其他项请用审查台。/);
 
     assert.deepEqual((await post('approve', { hash, answers: [1], reasons: ['  空列表对前端更友好  '] })).json, { ok: true, message: '已批准' });
@@ -132,14 +133,15 @@ test('审查台：人工证据不单独确认，复核通过后人也可以一�
     assert.match((await post('archive', {})).json.error, /不能归档/);
     // 证据记完、任务标记完成之前轮到 Agent：页面要说清楚，而且没有按钮
     const waiting = await (await fetch(`${origin}/${TOKEN}/c/${ID}`)).text();
-    assert.match(waiting, /现在不需要你操作，等 Agent 继续/);
+    assert.match(waiting, /<li class="df-state">现在不需要你操作：Agent 当前在/);
     assert.doesNotMatch(waiting, /<button type="button" data-df="(approve|open|archive)"/);
     assert.doesNotMatch(waiting, /确认人工证据/);
     taskDone(dir, ID, 'T1');
     audit(dir, ID);
     assert.equal(deriveStatus(dir, ID).status, 'ready_to_archive');
     const ready = await (await fetch(`${origin}/${TOKEN}/c/${ID}`)).text();
-    assert.match(ready, /data-df="archive">验收并归档</);
+    // 对话末尾是归档卡，卡里有归档按钮，后面是状态行
+    assert.match(ready, /<section class="df-acard" id="df-card" aria-label="归档请求">[\s\S]*data-df="archive">验收并归档 <kbd>[\s\S]*<\/section><\/li><li class="df-state"/);
     assert.match(ready, /人工：按钮隐藏/);
     assert.doesNotMatch(ready, /confirm\('/); // 不依赖浏览器原生确认框
     assert.match((await post('archive', {})).json.message, /已归档到 \.tenon\/changes\/archive\//);

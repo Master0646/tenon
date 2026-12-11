@@ -1,0 +1,27 @@
+schema_version: 1
+title: 审查台整体换成 affectUI 式外观，批准与归档改在对话里完成
+affected_paths:
+  - src/review.ts
+  - src/review-style.ts
+  - src/render.ts
+  - test/review.test.ts
+  - test/review-page-layout.test.ts
+  - test/workbench-progress.test.ts
+  - test/review-layout.test.ts
+  - test/resident.test.ts
+  - test/render.test.ts
+summary:
+  - 全部项目、变更总览、变更页、已归档页、错误页和离线页统一成一套外观：灰底、左侧栏、白色圆角主面板、无衬线字体，按设计稿 docs/design-preview/redesign.html
+  - 审查台页面加左侧栏：全部项目（常驻审查台）、当前项目的变更总览与已归档，项目后标待你处理数
+  - 批准改在对话里：待批准时对话末尾出现「批准卡」，里面有版本、改动规模、批注情况、拍板选项和「批准 ⌘↵」；原来贴在页边栏底部的批准区去掉
+  - 批准后批准卡收成一行「你批准了这一版 · 时间 · 人 · 版本」加拍板结论，取代红色印章；待归档时同样出现「归档卡」
+  - 拍板的现有规则不变：默认推荐项或上次选的、改选后可写理由并「发给 Agent 改方案」、有拍板时点两次确认、有没发送的批注时不能批准
+  - 「轮到你 / Agent 在做什么」改成对话末尾的状态胶囊；没发送的引用批注改成输入框上方的小标签
+  - 不改任何接口、事件日志和批准数据；不加搜索框
+decisions:
+  - question: 窄于 1100 像素时批准怎么做？
+    options: [对话排在正文后，底部吸一条「待你批准 · 去批准」把页面滚到批准卡, 整张批准卡吸在窗口底部]
+    recommend: 对话排在正文后，底部吸一条「待你批准 · 去批准」把页面滚到批准卡
+  - question: 常驻审查台的侧栏列出哪些项目？
+    options: [全部已登记项目及各自待你处理数, 只显示当前项目]
+    recommend: 全部已登记项目及各自待你处理数

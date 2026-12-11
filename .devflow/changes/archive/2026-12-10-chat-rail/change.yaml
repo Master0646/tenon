@@ -1,0 +1,22 @@
+schema_version: 1
+title: 审查页右栏改成与 Agent 的对话
+affected_paths:
+  - src/review.ts
+  - src/review-style.ts
+  - src/render.ts
+  - src/feedback.ts
+  - test/**
+summary:
+  - 变更页右栏从「要你做什么 / 拍板 / 批注 / 批准 / 批准记录」五块，改成一条按时间排的对话
+  - 对话里只放已有记录：发过的批注（带 Agent 已读）、拍板提问与结论、批准盖章、开工、任务完成、验证、复核、归档
+  - 不新增 Agent 回复消息，事件日志与批注存储格式不变
+  - 正文里的「批注记录」面板去掉，内容进对话
+  - 底部依次是：一行待办、未发送的批注草稿、输入框、批准按钮；批准记录收进栏头
+  - 输入框可以不引用原文直接写给 Agent，tenon wait 照常打印
+decisions:
+  - question: 连续的任务完成在对话里怎么显示？
+    options: [合并成一行「完成任务 3/5」, 每个任务一行]
+    recommend: 合并成一行「完成任务 3/5」
+  - question: 窄于 1100 像素时对话放在哪里？
+    options: [放在正文后面，批准区照旧吸底, 收成可展开的抽屉]
+    recommend: 放在正文后面，批准区照旧吸底

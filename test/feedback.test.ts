@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { saveFeedback } from '../src/feedback.ts';
+import { formatFeedback, saveFeedback, takeFeedback } from '../src/feedback.ts';
 import { renderHtml } from '../src/render.ts';
 import { reviewServer } from '../src/review.ts';
 import { CLI, cli, makeRepo, writeChange } from './fixture.ts';
@@ -54,7 +54,6 @@ test('AC1 合法批注落盘；空批注、超长、条数超限、令牌错误�
     const bad = [
       { hash: HASH, items: [] },
       { hash: HASH, items: [{ panel: 'A', quote: 'x', note: '   ' }] },
-      { hash: HASH, items: [{ panel: 'A', quote: '', note: '意见' }] },
       { hash: HASH, items: [{ panel: 'A', quote: 'x', note: '字'.repeat(700) }] }, // 2100 字节
       { hash: HASH, items: [{ panel: 'A', quote: 'x'.repeat(401), note: '意见' }] },
       { hash: HASH, items: Array.from({ length: 51 }, () => ITEMS[0]) },
@@ -63,6 +62,14 @@ test('AC1 合法批注落盘；空批注、超长、条数超限、令牌错误�
     for (const body of bad) assert.equal((await post(body)).status, 400, JSON.stringify(body).slice(0, 80));
     assert.equal((await post({ hash: HASH, items: ITEMS }, 'wrong')).status, 404);
     assert.equal(unread(dir), 1);
+
+    // 页边栏输入框直接写的话没有引用原文：接受，wait 只打面板与意见
+    const plain = await post({ hash: HASH, items: [{ panel: '留言', quote: '', note: '直接说一句' }] });
+    assert.equal(plain.status, 200, plain.text);
+    assert.equal(unread(dir), 2);
+    const out = formatFeedback(takeFeedback(dir, ID));
+    assert.match(out, /\n3\. \[留言\]\n   > 直接说一句/);
+    assert.doesNotMatch(out, /「」/);
   } finally { server.close(); }
 });
 

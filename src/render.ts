@@ -9,7 +9,6 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { dfOf, DevflowError, approvalCycle, changeRel, git, hashFiles, parseEvents, reviewedFiles, sha256, specCaps, type DevflowEvent, type Issue } from './core.ts';
-import type { Feedback } from './feedback.ts';
 import { parseDelta } from './spec.ts';
 import { deriveStatus, workNode } from './status.ts';
 import { offlineBar, paperStyle } from './review-style.ts';
@@ -145,7 +144,7 @@ export function when(at: string): string {
 export function todoText(node: { label: string; human: boolean }, decisions: number): string {
   if (node.label === '待你批准') return decisions ? `选好 ${decisions} 个待拍板事项后点批准` : '看完方案后点批准';
   if (node.label === '等你叫 Agent 开工') return 'Agent 已停下：回到对话让它开工';
-  if (node.label === '等你叫 Agent 归档') return 'Agent 已停下：回到对话让它归档，或在下方点「验收并归档」';
+  if (node.label === '等你叫 Agent 归档') return 'Agent 已停下：回到对话让它归档，或点归档卡里的「验收并归档」';
   return `现在不需要你操作：Agent 当前在「${node.label}」`;
 }
 
@@ -194,8 +193,7 @@ function specBody(caps: { cap: string; rel: string; text: string; isNew: boolean
   return parts.join('\n\n');
 }
 
-/** notes：审查台传入的批注记录；离线页不传，也就没有这个面板 */
-export function buildDraft(root: string, id: string, notes: (Feedback & { read: boolean })[] = []): { draft: string; hash: string; problems: Problem[] } {
+export function buildDraft(root: string, id: string): { draft: string; hash: string; problems: Problem[] } {
   const base = changeRel(root, id);
   const problems: Problem[] = [];
   const read = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : '');
@@ -275,11 +273,6 @@ export function buildDraft(root: string, id: string, notes: (Feedback & { read: 
     ? `检查命令（\`${dfOf(root)}/project.yaml\` 的 verify，归档时运行，全部通过才能归档）：\n\n| name | run | cwd |\n| --- | --- | --- |\n${verify.map((v) => `| ${cell(String(v.name ?? ''))} | \`${String(v.run ?? '').replace(/[`|\n]/g, ' ')}\` | ${cell(String(v.cwd ?? '.'))} |`).join('\n')}`
     : `未声明检查命令（\`${dfOf(root)}/project.yaml\` 的 verify 为空）：归档时不运行任何检查。`;
   panels.push(`## E 被审文件与内容哈希（${files.length} 个文件）\n${verifyTable}\n\n批准时绑定的哈希：\`${hash}\`\n\n| 文件 | 内容 sha256 |\n| --- | --- |\n${files.map((f) => `| \`${f}\` | \`${sha256(readFileSync(join(root, f))).slice(7, 19)}…\` |`).join('\n')}\n\n批准方式二选一。哈希与本页不一致时都会拒绝批准：\n\n- 审查台：在你自己的终端运行一次 \`tenon review\`，之后都在浏览器里点「批准此版本」。\n- 终端：复制下面的命令运行。${meta?.decisions?.length ? '待拍板事项按推荐项记录，要选其他项请用审查台。' : ''}\n\n\`\`\`bash\ntenon approve ${id} --hash ${hash.slice(7, 19)}\n\`\`\``);
-
-  // 批注是人写的任意文字：HTML 与 Markdown 记号都转成字符实体，按纯文本显示（不会变成链接、代码或页面代码）
-  const plain = (s: string) => s.replace(/&/g, '&amp;').replace(/[<>`*_[\]~\\|!#]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\s+/g, ' ').trim();
-  const noteRows = notes.flatMap((n) => n.items.map((it) => `| ${plain(n.at.replace('T', ' ').slice(0, 19))} | ${plain(it.panel || '—')} | ${plain(it.quote)} | ${plain(it.note)} | ${n.read ? 'Agent 已读' : '未读'} |`));
-  if (noteRows.length) panels.push(`## 批注记录（${noteRows.length} 条）\n| 时间 | 面板 | 引用原文 | 意见 | 状态 |\n| --- | --- | --- | --- | --- |\n${noteRows.join('\n')}`);
 
   const title = (meta?.title || id).replace(/\n/g, ' ');
   const draft = `---
@@ -556,10 +549,10 @@ export function decorate(html: string, extra = ''): string {
 }
 
 /** 校验并渲染为 HTML 字符串；审查台每次打开页面都调用，保证看到的是当前内容 */
-export function renderHtml(root: string, id: string, extra?: (hash: string) => string, notes?: (Feedback & { read: boolean })[]): { html: string; hash: string } {
+export function renderHtml(root: string, id: string, extra?: (hash: string) => string): { html: string; hash: string } {
   const errors = validateChange(root, id, true).filter((i) => i.level === 'error');
   if (errors.length) throw new DevflowError(`变更校验有 ${errors.length} 个错误，先修正再渲染`, `运行 tenon validate ${id}`);
-  const { draft, hash, problems } = buildDraft(root, id, notes);
+  const { draft, hash, problems } = buildDraft(root, id);
   if (problems.length) {
     throw new DevflowError(`审查页内容有 ${problems.length} 处不允许的写法`, problems.map((p) => `${p.file}:${p.line} ${p.message}`).join('\n'));
   }

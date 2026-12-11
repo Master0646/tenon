@@ -93,6 +93,13 @@ test('AC4 常驻首页列出两个项目；按项目路由，批注和批准都�
     assert.ok(page.includes(`<a href="/${TOKEN}/">全部项目</a>`));
     assert.ok(page.includes(`<a href="/${base}/">全部变更</a>`));
     assert.ok(page.includes(`data-home="/${base}/"`));
+    // 常驻侧栏：全部项目 + 两个项目各带待你处理的数量，当前项目的变更总览标为当前
+    const side = /<nav class="df-side"[\s\S]*?<\/nav>/.exec(page)![0];
+    assert.ok(side.includes(`<a class="df-nav" href="/${TOKEN}/"><span>全部项目</span><small>2</small></a>`));
+    for (const dir of [a, b]) assert.ok(side.includes(`href="/${TOKEN}/p/${projectKey(dir)}/">`), dir);
+    assert.equal(side.match(/<small data-hot>1<\/small>/g)?.length, 2);
+    assert.ok(side.includes(`<a class="df-nav df-sub" href="/${base}/" aria-current="page"><span>变更总览</span>`));
+    assert.ok(home.includes(`<a class="df-nav" href="/${TOKEN}/" aria-current="page"><span>全部项目</span>`));
 
     const post = (dir: string, action: string, body: unknown) => fetch(`${origin}/${TOKEN}/p/${projectKey(dir)}/c/${ID}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json() as Promise<any>);
     assert.equal((await post(a, 'feedback', { hash: buildDraft(a, ID).hash, items: [{ quote: '用户列表', note: '要分页' }] })).ok, true);

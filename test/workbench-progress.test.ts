@@ -98,9 +98,9 @@ test('AC2 首页把轮到你的变更排在最前并显示工作节点、没有�
     const home = await text('/');
     // 需要人操作的变更单独排在「轮到你」，工作节点用红字标出；没有 Agent 在做的变更时不出空表
     assert.match(home, /轮到你 <small>1<\/small>[\s\S]*<article class="df-slip">[\s\S]*<p class="df-slip-node"><b>待你批准<\/b>/);
-    assert.match(home, /\.df-slip-node b\{color:var\(--red\)/);
+    assert.match(home, /\.df-slip-node b\{[^}]*color:var\(--c-amber\)/);
     assert.doesNotMatch(home, /<table class="active">|<th>状态<\/th>/);
-    assert.match(home, /<details class="df-archived"><summary><h2>已归档 <small>2<\/small><\/h2><\/summary>[\s\S]*2026-03-04-newer[\s\S]*2026-01-02-older/);
+    assert.match(home, /<details class="df-archived" id="archived"><summary><h2>已归档 <small>2<\/small><\/h2><\/summary>[\s\S]*2026-03-04-newer[\s\S]*2026-01-02-older/);
     assert.doesNotMatch(home, /<details class="df-archived" open/);
     assert.match(home, new RegExp(`href="/${TOKEN}/a/2026-03-04-newer"`));
 
@@ -208,7 +208,7 @@ test('Agent 已停下：待开工、待归档超过 30 分钟且没人在等时�
   assert.deepEqual(node(dir), { label: '归档准备中', human: false });
   age(dir, 60);
   assert.deepEqual(node(dir), { label: '等你叫 Agent 归档', human: true });
-  assert.match(buildDraft(dir, ID).draft, /Agent 已停下：回到对话让它归档，或在下方点「验收并归档」/);
+  assert.match(buildDraft(dir, ID).draft, /Agent 已停下：回到对话让它归档，或点归档卡里的「验收并归档」/);
 
   const { server, text } = await start(dir);
   try {
