@@ -175,9 +175,11 @@ export function prepareApproval(root: string, id: string): Of<'approved'> {
 }
 
 /** 写入批准；expectHash 用于确认"人看到的"与"写入的"是同一份内容 */
-export function approve(root: string, id: string, expectHash?: string, decisions?: { question: string; answer: string; reason?: string }[]): Of<'approved'> {
+export function approve(root: string, id: string, expectHash?: string, decisions?: { question: string; answer: string; reason?: string }[], via?: 'review' | 'cli'): Of<'approved'> {
   const ev = prepareApproval(root, id);
   if (decisions?.length) ev.decisions = decisions;
+  // 记下从哪条路径批准，事后查拍板为何是这个结论时用
+  if (via) ev.via = via;
   if (expectHash && ev.hash !== expectHash) {
     throw new DevflowError('确认期间被审文件发生了变化，已取消批准', `重新运行 tenon approve ${id}`);
   }

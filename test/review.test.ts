@@ -115,6 +115,7 @@ test('拍板：批准时记下理由；重新批准时页面带上次的结论�
     await post('approve', { hash: buildDraft(dir, ID).hash, answers: [0], reasons: [''] });
     const last = readEvents(dir, ID).findLast((e) => e.type === 'approved');
     assert.deepEqual(last?.type === 'approved' && last.decisions, [{ question: '返回什么？', answer: '返回 403' }]);
+    assert.equal(last?.type === 'approved' && last.via, 'review');
   } finally { server.close(); }
 });
 

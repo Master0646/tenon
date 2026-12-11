@@ -194,7 +194,7 @@ export interface EvidenceRecord {
 }
 
 export type DevflowEvent =
-  | { type: 'approved'; at: string; actor: string; hash: string; base_commit: string; spec_base: Record<string, string | null>; approval_id?: string; snapshot_hash?: string; base_commits?: Record<string, string>; decisions?: { question: string; answer: string; reason?: string }[] }
+  | { type: 'approved'; at: string; actor: string; hash: string; base_commit: string; spec_base: Record<string, string | null>; approval_id?: string; snapshot_hash?: string; base_commits?: Record<string, string>; decisions?: { question: string; answer: string; reason?: string }[]; via?: 'review' | 'cli' }
   | { type: 'apply-started'; at: string; head: string; approval_id?: string }
   | { type: 'task-done'; at: string; task: string; approval_id?: string; worktree_hash?: string; completion_version?: 2; task_contract_hash?: string; task_scope_hash?: string }
   | { type: 'verified'; at: string; diff_hash: string; result: 'pass' | 'fail' | 'unknown'; checks: { name: string; exit: number | null; log_hash?: string; quiet?: boolean }[]; run_id?: string; approval_id?: string; inputs?: string[]; scope_version?: 1; scope_hash?: string; scope_policy_hash?: string; scope_reason?: string }

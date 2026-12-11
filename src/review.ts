@@ -694,7 +694,7 @@ function run(root: string, id: string, action: string, body: Record<string, unkn
     case 'approve': {
       // 页面上的哈希必须等于此刻的内容哈希：人看到的就是被批准的
       if (prepareApproval(root, id).hash !== body.hash) throw new DevflowError('页面已过期：打开页面后被审文件又有改动，未批准', '刷新页面，看过最新内容后再批准');
-      approve(root, id, String(body.hash), pickDecisions(root, id, body.answers, body.reasons));
+      approve(root, id, String(body.hash), pickDecisions(root, id, body.answers, body.reasons), 'review');
       return '已批准';
     }
     case 'archive': {

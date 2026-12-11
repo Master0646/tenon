@@ -386,7 +386,7 @@ async function dispatch(): Promise<number> {
         console.log(`✗ 未批准：${id} 状态仍为 ${st.status}（${st.reason}）。要批准，请重新运行并输入 y`);
         return 1;
       }
-      approve(root, id, ev.hash);
+      approve(root, id, ev.hash, undefined, 'cli');
       console.log(`✓ 已批准 ${id}${asks.length ? `；${asks.length} 项拍板按推荐项记录` : ''}`);
       console.log(`下一步：在 Agent 里说"用 tenon-apply 实现变更 ${id}"`);
       return 0;

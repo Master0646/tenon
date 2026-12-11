@@ -36,6 +36,7 @@ test('approve：未输入 y 时说明未批准与当前状态；输入 y 时给�
   assert.match(yes.stdout, /已批准/);
   assert.match(yes.stdout, /tenon-apply/);
   assert.equal(deriveStatus(dir, ID).status, 'approved');
+  assert.match(readFileSync(events, 'utf8'), /"type":"approved".*"via":"cli"/);
 });
 
 test('init：只装检测到的 Agent；都检测不到时全装并提示；--agents 不检测', () => {
