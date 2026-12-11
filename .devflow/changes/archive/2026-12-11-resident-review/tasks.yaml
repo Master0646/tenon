@@ -1,0 +1,58 @@
+schema_version: 2
+tasks:
+  - id: T1
+    title: 常驻进程：--daemon、--stop、--serve 与 review.json
+    acceptance:
+      - id: AC1
+        text: 人在交互终端运行 tenon review --daemon 后命令立即返回并打印地址；再运行一次打印同一地址、不起第二个进程；--stop 后地址不可访问
+        method: automated
+        check: unit-tests
+      - id: AC2
+        text: 停止后再 --daemon，令牌和端口与上次相同；review.json 权限为 0600
+        method: automated
+        check: unit-tests
+      - id: AC3
+        text: 带 CLAUDECODE 环境变量运行 tenon review --daemon 仍被拒绝，提示只能由人在交互终端中运行
+        method: automated
+        check: unit-tests
+  - id: T2
+    title: 多项目首页与按项目路由
+    depends_on: [T1]
+    acceptance:
+      - id: AC4
+        text: 登记了两个项目时，常驻首页列出两个项目及各自待处理数量；/token/p/key/c/<id> 打开对应项目的变更页，链接和批准、批注都落在该项目
+        method: automated
+        check: unit-tests
+      - id: AC5
+        text: 登记的项目目录被删掉后，首页标出"找不到"，其他项目照常显示；令牌不对返回 404
+        method: automated
+        check: unit-tests
+      - id: AC6
+        text: 前台 tenon review 的现有测试全部通过（单项目路由、批准、批注不变）
+        method: automated
+        check: unit-tests
+      - id: AC7
+        text: 用测试脚本起常驻服务、登记两个项目，在浏览器打开首页，进入一个变更页再返回，页面正常、没有控制台错误
+        method: manual
+  - id: T3
+    title: 项目登记与版本提示
+    acceptance:
+      - id: AC8
+        text: tenon init、update、render 成功后项目出现在 ~/.tenon/projects.json，重复运行不重复登记；projects.json 写不了时命令照常成功并给出警告
+        method: automated
+        check: unit-tests
+      - id: AC9
+        text: review.json 记下的版本与当前版本不同时，常驻首页顶部提示先 --stop 再 --daemon
+        method: automated
+        check: unit-tests
+  - id: T4
+    title: 入口说明与手册
+    depends_on: [T1, T2, T3]
+    acceptance:
+      - id: AC10
+        text: templates/entry.md、CLAUDE.md、AGENTS.md 写明审查台由人启动并常驻、Agent 不启动不访问，不再出现"可以在后台启动审查台"；手册命令表有 --daemon、--stop，并给出 launchd 示例
+        method: manual
+      - id: AC11
+        text: 类型检查通过
+        method: automated
+        check: typecheck

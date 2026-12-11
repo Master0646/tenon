@@ -5,8 +5,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { commitArchive, pendingTx, stageArchive } from './archive.ts';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { parse } from 'yaml';
 import { dfOf, CHANGE_ID, DevflowError, hashFiles, listChanges, readEvents, requireChange, requireInit, reviewedFiles, withWorktreeLock } from './core.ts';
 import { isWaiting, listFeedback, saveFeedback } from './feedback.ts';
@@ -15,6 +15,7 @@ import { renderArchived, renderHtml, todoText, when } from './render.ts';
 import { approve, deriveStatus, listArchived, prepareApproval, staleHours, staleText, workNode, type Status } from './status.ts';
 import { finishUsage, startUsage } from './usage.ts';
 import { loadChangeMeta } from './validate.ts';
+import { listProjects, projectKey } from './resident.ts';
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const MAX_BODY = 64 * 1024;
@@ -32,12 +33,15 @@ function ago(at: string | undefined): string {
 
 /** 事件时间 → 「2026-12-09 21:14」 */
 
-const crumbs = (token: string, last: string) => `<nav class="df-crumbs" aria-label="位置"><a href="/${token}/">全部变更</a><span aria-hidden="true">/</span><span>${esc(last)}</span></nav>`;
+// base 是项目页面的路径前缀（见 handleProject）；第一段是令牌，标志链接回令牌首页：常驻审查台的首页是全部项目
+const top = (base: string) => base.split('/')[0];
+const SEP = '<span aria-hidden="true">/</span>';
+const crumbs = (base: string, last: string) => `<nav class="df-crumbs" aria-label="位置">${base.includes('/') ? `<a href="/${top(base)}/">全部项目</a>${SEP}` : ''}<a href="/${base}/">全部变更</a>${SEP}<span>${esc(last)}</span></nav>`;
 
 const SHELL = (token: string, title: string, body: string) => `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><style>${paperStyle}${overviewStyle}</style></head>
-<body><header class="df-bar">${masthead(token)}</header><main class="df-index">${body}</main></body></html>`;
+<body><header class="df-bar">${masthead(top(token))}</header><main class="df-index">${body}</main></body></html>`;
 
 const fingerprint = (data: unknown): string => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16);
 
@@ -144,7 +148,7 @@ function index(root: string, token: string): string {
 }
 
 /** 已归档变更的只读页：顶栏带返回路径，没有操作、批注和状态轮询 */
-const ARCHIVED_BAR = (token: string) => `<style>${archivedStyle}</style><header class="df-ro">${masthead(token, crumbs(token, '已归档，只读'))}</header>`;
+const ARCHIVED_BAR = (token: string) => `<style>${archivedStyle}</style><header class="df-ro">${masthead(top(token), crumbs(token, '已归档，只读'))}</header>`;
 
 // 版式：把顶栏、校样纸和页边栏排好；首个面板「进展与待办」拆开，进度行进页头、待拍板事项进页边栏；生成页内导航
 const LAYOUT_SCRIPT = `<script>
@@ -653,7 +657,7 @@ function actionBar(root: string, id: string, token: string, hash: string): strin
   const human = node.human ? ' data-human' : '';
   const end = `<span class="df-wait"${waiting ? ' data-on' : ''}>${waiting ? 'Agent 正在等待' : '没有 Agent 在等待'}</span><button type="button" class="df-new" hidden>有新进展，点此刷新</button>`;
   return `<style>${workbenchStyle}</style>
-<header class="df-bar" data-home="/${token}/" data-hash="${esc(hash)}" data-v="${changeVersion(root, id)}">${masthead(token, crumbs(token, meta?.title || id), end)}</header>
+<header class="df-bar" data-home="/${token}/" data-hash="${esc(hash)}" data-v="${changeVersion(root, id)}">${masthead(top(token), crumbs(token, meta?.title || id), end)}</header>
 <div class="df-headmeta"><code>${esc(id)}</code><b${human}>${statusLabels[st.status]}</b><span>${esc(st.reason)}</span></div>
 <nav class="df-toc" aria-label="页内导航"></nav>
 <div class="df-desk"><aside class="df-margin" aria-label="审批">
@@ -742,55 +746,107 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   return value as Record<string, unknown>;
 }
 
-export function reviewServer(root: string, token: string, version: string): Server {
-  requireInit(root);
-  const send = (res: ServerResponse, status: number, type: string, body: string) => {
-    res.writeHead(status, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-    res.end(body);
-  };
+const send = (res: ServerResponse, status: number, type: string, body: string) => {
+  res.writeHead(status, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  res.end(body);
+};
+
+/** 一个项目的请求。base 是该项目页面的路径前缀：前台审查台是令牌，常驻审查台是「令牌/p/项目」；parts 是前缀之后的路径段 */
+async function handleProject(root: string, base: string, version: string, parts: string[], req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const post = req.method === 'POST';
+  if (req.method === 'GET' && !parts.length) return send(res, 200, 'text/html', index(root, base));
+  // 状态接口只读：页面拿它判断要不要提示刷新
+  if (req.method === 'GET' && parts.length === 1 && parts[0] === 'state') return send(res, 200, 'application/json', JSON.stringify({ v: indexVersion(root) }));
+  const id = parts[1] ?? '';
+  if (parts[0] === 'a' && req.method === 'GET' && parts.length === 2 && CHANGE_ID.test(id) && listArchived(root).some((a) => a.id === id)) {
+    return send(res, 200, 'text/html', renderArchived(root, id, ARCHIVED_BAR(base)));
+  }
+  if (parts[0] !== 'c' || !CHANGE_ID.test(id)) return send(res, 404, 'text/plain', 'not found');
+  if (req.method === 'GET' && parts.length === 2) {
+    requireChange(root, id);
+    return send(res, 200, 'text/html', renderHtml(root, id, (hash) => actionBar(root, id, base, hash), listFeedback(root, id)).html);
+  }
+  if (req.method === 'GET' && parts.length === 3 && parts[2] === 'state') {
+    requireChange(root, id);
+    return send(res, 200, 'application/json', JSON.stringify({ v: changeVersion(root, id), waiting: isWaiting(root, id) }));
+  }
+  if (post && parts.length === 3 && parts[2] === 'feedback') {
+    requireChange(root, id);
+    // 批注不是批准材料：不持工作树锁、不写事件日志
+    const n = saveFeedback(root, id, await readJson(req));
+    const waiting = isWaiting(root, id);
+    return send(res, 200, 'application/json', JSON.stringify({ ok: true, waiting, message: `已发送 ${n} 条批注${waiting ? '，Agent 会马上收到' : '；Agent 下次运行 tenon wait 时收到'}` }));
+  }
+  if (post && parts.length === 3) {
+    requireChange(root, id);
+    return send(res, 200, 'application/json', JSON.stringify({ ok: true, message: act(root, id, parts[2], await readJson(req), version) }));
+  }
+  return send(res, 404, 'text/plain', 'not found');
+}
+
+/** 本机服务：Host 必须是本机地址（防 DNS 重绑定），第一段必须是令牌，否则一律 404、不提示原因；route 处理令牌之后的部分 */
+function localServer(token: string, route: (parts: string[], req: IncomingMessage, res: ServerResponse) => Promise<void>): Server {
   const server = createServer(async (req, res) => {
     const post = req.method === 'POST';
     try {
-      // Host 必须是本机地址（防 DNS 重绑定）；令牌不对一律 404，不提示原因
       const port = (server.address() as AddressInfo).port;
       const parts = new URL(req.url ?? '/', 'http://x').pathname.split('/').filter(Boolean);
       if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host ?? '') || parts.shift() !== token) return send(res, 404, 'text/plain', 'not found');
-      if (req.method === 'GET' && !parts.length) return send(res, 200, 'text/html', index(root, token));
-      // 状态接口只读：页面拿它判断要不要提示刷新
-      if (req.method === 'GET' && parts.length === 1 && parts[0] === 'state') return send(res, 200, 'application/json', JSON.stringify({ v: indexVersion(root) }));
-      const id = parts[1] ?? '';
-      if (parts[0] === 'a' && req.method === 'GET' && parts.length === 2 && CHANGE_ID.test(id) && listArchived(root).some((a) => a.id === id)) {
-        return send(res, 200, 'text/html', renderArchived(root, id, ARCHIVED_BAR(token)));
-      }
-      if (parts[0] !== 'c' || !CHANGE_ID.test(id)) return send(res, 404, 'text/plain', 'not found');
-      if (req.method === 'GET' && parts.length === 2) {
-        requireChange(root, id);
-        return send(res, 200, 'text/html', renderHtml(root, id, (hash) => actionBar(root, id, token, hash), listFeedback(root, id)).html);
-      }
-      if (req.method === 'GET' && parts.length === 3 && parts[2] === 'state') {
-        requireChange(root, id);
-        return send(res, 200, 'application/json', JSON.stringify({ v: changeVersion(root, id), waiting: isWaiting(root, id) }));
-      }
-      if (post && parts.length === 3 && parts[2] === 'feedback') {
-        requireChange(root, id);
-        // 批注不是批准材料：不持工作树锁、不写事件日志
-        const n = saveFeedback(root, id, await readJson(req));
-        const waiting = isWaiting(root, id);
-        return send(res, 200, 'application/json', JSON.stringify({ ok: true, waiting, message: `已发送 ${n} 条批注${waiting ? '，Agent 会马上收到' : '；Agent 下次运行 tenon wait 时收到'}` }));
-      }
-      if (post && parts.length === 3) {
-        requireChange(root, id);
-        return send(res, 200, 'application/json', JSON.stringify({ ok: true, message: act(root, id, parts[2], await readJson(req), version) }));
-      }
-      return send(res, 404, 'text/plain', 'not found');
+      await route(parts, req, res);
     } catch (e) {
       if (!(e instanceof DevflowError)) {
         console.error(e);
         return send(res, 500, post ? 'application/json' : 'text/plain', post ? JSON.stringify({ ok: false, error: '内部错误，详见运行 tenon review 的终端' }) : '内部错误，详见运行 tenon review 的终端');
       }
       if (post) return send(res, 400, 'application/json', JSON.stringify({ ok: false, error: e.message, hint: e.hint }));
-      return send(res, 400, 'text/html', SHELL(token, '无法显示', `<div class="df-error"><p><a href="/${token}/">← 全部变更</a></p><h1>${esc(e.message)}</h1><pre>${esc(e.hint ?? '')}</pre></div>`));
+      return send(res, 400, 'text/html', SHELL(token, '无法显示', `<div class="df-error"><p><a href="/${token}/">← 首页</a></p><h1>${esc(e.message)}</h1><pre>${esc(e.hint ?? '')}</pre></div>`));
     }
   });
   return server;
+}
+
+/** 前台审查台：一个项目，令牌每次启动重新生成 */
+export function reviewServer(root: string, token: string, version: string): Server {
+  requireInit(root);
+  return localServer(token, (parts, req, res) => handleProject(root, token, version, parts, req, res));
+}
+
+/** 常驻审查台首页：每个已登记项目一块，写出待你处理的数量；目录不在了或打不开的标出原因 */
+function projectsPage(token: string, projects: string[], stale: string | null): string {
+  const blocks = projects.map((root) => {
+    const name = esc(basename(root));
+    const path = `<span class="change-id">${esc(root)}</span>`;
+    if (!existsSync(root)) return `<tr><td>${name}${path}</td><td colspan="2"><span class="reason">找不到这个目录（已移动或删除）</span></td></tr>`;
+    try {
+      requireInit(root);
+      const rows = indexRows(root);
+      const human = rows.filter((r) => r.node.human).length;
+      return `<tr><td><a class="id" href="/${token}/p/${projectKey(root)}/">${name}</a>${path}</td><td class="num">${human ? `<b>${human}</b> 个待你处理` : '—'}</td><td class="num">${rows.length} 个进行中</td></tr>`;
+    } catch (e) {
+      if (!(e instanceof DevflowError)) throw e;
+      return `<tr><td>${name}${path}</td><td colspan="2"><span class="reason">打不开：${esc(e.message)}</span></td></tr>`;
+    }
+  });
+  const total = projects.length;
+  const warn = stale ? `<p class="df-error">${esc(stale)}</p>` : '';
+  return SHELL(token, 'Tenon 审查台', `${warn}<header><p class="df-kicker">常驻审查台</p><h1>${total ? `${total} 个项目` : '还没有登记的项目'}</h1><p class="lead">项目在运行 tenon init、update、render 时登记到这里。</p></header>
+${total ? `<table class="active"><thead><tr><th>项目</th><th>待你处理</th><th>变更</th></tr></thead><tbody>${blocks.join('')}</tbody></table>` : ''}`);
+}
+
+/**
+ * 常驻审查台：本机所有已登记项目，路径为 令牌/p/项目key/…，项目内的页面与前台审查台相同。
+ * installed 返回此刻安装的 tenon 版本：升级后与运行中的 version 不同，首页提示重启
+ */
+export function residentServer(token: string, version: string, installed: () => string): Server {
+  return localServer(token, async (parts, req, res) => {
+    if (!parts.length && req.method === 'GET') {
+      const now = installed();
+      const stale = now !== version ? `常驻审查台运行的是 ${version}，已安装 ${now}：运行 tenon review --stop 再 tenon review --daemon 用上新版本` : null;
+      return send(res, 200, 'text/html', projectsPage(token, listProjects(), stale));
+    }
+    const root = parts[0] === 'p' ? listProjects().find((p) => projectKey(p) === parts[1]) : undefined;
+    if (!root || !existsSync(root)) return send(res, 404, 'text/plain', 'not found');
+    requireInit(root);
+    return handleProject(root, `${token}/p/${parts[1]}`, version, parts.slice(2), req, res);
+  });
 }

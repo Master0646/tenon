@@ -2,7 +2,7 @@
 // tenon 命令行入口。所有命令支持 --json；出错时退出码为 1
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createInterface } from 'node:readline/promises';
@@ -16,7 +16,8 @@ import { lintWiki } from './wiki.ts';
 import { renderRequirement } from './requirement.ts';
 import { formatStageSession, stageSession } from './stages.ts';
 import { render, reviewIssues } from './render.ts';
-import { reviewServer } from './review.ts';
+import { residentServer, reviewServer } from './review.ts';
+import { alive, logFile, readState, tenonHome, registerProject, residentUrl, writeState, type ResidentState } from './resident.ts';
 import { applyStart, taskDone } from './exec.ts';
 import { archiveSummary, commitArchive, discardArchive, pendingTx, stageArchive } from './archive.ts';
 import { recordAudit } from './audit.ts';
@@ -62,6 +63,9 @@ const HELP = `tenon ${VERSION}
   render <id> [-o f]   从被审文件生成离线审查页（默认 <数据目录>/runtime/rendered/<id>.html）
   review [id]          启动本地审查台（只能由人在交互终端中运行）：在浏览器里批准、
                        归档；保持终端打开，Ctrl+C 结束
+  review --daemon      启动常驻审查台（只能由人运行）：后台运行，地址固定，
+                       列出本机所有登记过的项目；已在运行时只打印地址
+  review --stop        停止常驻审查台
   wait <id> [--timeout 秒]  等人批准、归档或发来批注后退出（Agent 在后台运行；默认 1800 秒）
   approve <id> [--hash h]  批准变更并绑定内容哈希（只能由人在交互终端中运行）；
                        --hash 为审查页上的哈希前缀，一致时直接批准
@@ -82,6 +86,7 @@ const { values: opts, positionals } = parseArgs({
     start: { type: 'boolean' }, all: { type: 'boolean' }, timeout: { type: 'string' }, version: { type: 'boolean', short: 'v' },
     'tool-version': { type: 'string' }, file: { type: 'string' }, schema: { type: 'string' }, since: { type: 'string' }, before: { type: 'string' }, off: { type: 'boolean' }, on: { type: 'boolean' }, suite: { type: 'string' }, report: { type: 'string' },
     project: { type: 'string' }, lite: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    daemon: { type: 'boolean' }, stop: { type: 'boolean' }, serve: { type: 'boolean' },
   },
 });
 const [cmd, arg] = positionals;
@@ -91,6 +96,64 @@ const agentEnv = (): string | undefined => ['CLAUDECODE', 'CODEX_SANDBOX', 'CODE
 const interactiveHuman = (): boolean => !agentEnv() && !!process.stdin.isTTY && !!process.stdout.isTTY;
 
 /** 人专属命令：Agent 的 shell 工具通常不是 TTY。这不是防篡改，只防 Agent 越级（见设计 §2.2） */
+/** 登记到常驻审查台；失败只警告，不影响命令本身 */
+function noteRegistered(root: string): void {
+  const warning = registerProject(root);
+  if (warning) console.warn(`! ${warning}`);
+}
+
+/** 常驻进程在运行：进程活着，且地址能打开（防 pid 被别的进程复用） */
+async function residentRunning(s: ResidentState | null): Promise<boolean> {
+  if (!s || !alive(s.pid)) return false;
+  try { return (await fetch(residentUrl(s), { signal: AbortSignal.timeout(1500) })).ok; } catch { return false; }
+}
+
+/** tenon review --daemon / --stop / --serve：常驻审查台。--serve 是 --daemon 拉起的后台进程，没有终端，不再检查人 */
+async function resident(): Promise<number> {
+  if (opts.serve) {
+    const prev = readState();
+    const token = prev?.token ?? randomBytes(16).toString('hex');
+    const installed = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version as string;
+    const server = residentServer(token, VERSION, installed);
+    // 首次随机选空闲端口，之后沿用，地址不变
+    await new Promise<void>((done, fail) => server.once('error', fail).listen(prev?.port ?? 0, '127.0.0.1', done));
+    const state = { port: (server.address() as AddressInfo).port, token, pid: process.pid, version: VERSION };
+    writeState(state);
+    console.log(`${new Date().toISOString()} 常驻审查台已启动：${residentUrl(state)}`);
+    process.once('SIGTERM', () => process.exit(0));
+    await new Promise(() => {});
+  }
+  requireHuman('review');
+  const s = readState();
+  if (opts.stop) {
+    if (!(await residentRunning(s))) { console.log('常驻审查台没有在运行'); return 0; }
+    process.kill(s!.pid, 'SIGTERM');
+    for (let i = 0; i < 50 && alive(s!.pid); i++) await sleep(100);
+    console.log('✓ 常驻审查台已停止');
+    return 0;
+  }
+  if (await residentRunning(s)) {
+    console.log(`常驻审查台已在运行：${residentUrl(s!)}`);
+    if (s!.version !== VERSION) console.warn(`! 它运行的是 ${s!.version}，已安装 ${VERSION}：运行 tenon review --stop 再 tenon review --daemon`);
+    return 0;
+  }
+  mkdirSync(tenonHome(), { recursive: true });
+  const log = openSync(logFile(), 'a');
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], 'review', '--serve'], { detached: true, stdio: ['ignore', log, log] });
+  child.unref();
+  for (let i = 0; i < 50; i++) {
+    await sleep(100);
+    const now = readState();
+    if (now && now.pid === child.pid && (await residentRunning(now))) {
+      console.log(`✓ 常驻审查台已启动：${residentUrl(now)}`);
+      console.log('它在后台运行，关掉终端也不停；地址不变，可以加书签。停止：tenon review --stop。地址里带令牌，不要贴给 Agent。');
+      return 0;
+    }
+    if (child.exitCode !== null) break;
+  }
+  throw new DevflowError('常驻审查台没有启动起来', `看日志：${logFile()}（上次的端口被占用时，删掉 review.json 里的 port 再试）`);
+}
+
 function requireHuman(cmdName: string): void {
   const env = agentEnv();
   if (!interactiveHuman()) {
@@ -158,6 +221,7 @@ async function dispatch(): Promise<number> {
     if (out) console.log(out);
     return 0;
   }
+  if (cmd === 'review' && (opts.daemon || opts.stop || opts.serve)) return resident();
   const root = repoRoot(process.cwd());
 
   switch (cmd) {
@@ -233,6 +297,7 @@ async function dispatch(): Promise<number> {
       const agents = opts.agents ? parseAgents(opts.agents) : guessed ?? [...AGENTS];
       const r = init(root);
       const a = installAgents(root, agents);
+      noteRegistered(root);
       if (opts.json) console.log(JSON.stringify({ ...r, agents: a }, null, 2));
       else {
         for (const f of r.created) console.log(`+ ${f}`);
@@ -254,6 +319,7 @@ async function dispatch(): Promise<number> {
       const agents = opts.agents ? parseAgents(opts.agents) : detectAgents(root);
       if (!agents.length) throw new DevflowError('没有找到已安装的 Agent 文件', '用 tenon update --agents claude,codex 指定');
       const a = installAgents(root, agents);
+      noteRegistered(root);
       if (opts.json) console.log(JSON.stringify(a, null, 2));
       else printAgents(a);
       return 0;
@@ -439,6 +505,7 @@ async function dispatch(): Promise<number> {
       requireInit(root);
       const id = requireChange(root, arg);
       const r = render(root, id, opts.out ? resolve(opts.out) : undefined);
+      noteRegistered(root);
       if (opts.json) console.log(JSON.stringify(r, null, 2));
       else {
         console.log(`✓ ${r.file}`);

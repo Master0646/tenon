@@ -1,0 +1,28 @@
+schema_version: 2
+min_cli_version: 0.2.0
+title: 常驻审查台：人启动一次，一个地址看本机所有 Tenon 项目
+affected_paths:
+  - src/cli.ts
+  - src/review.ts
+  - src/resident.ts
+  - templates/entry.md
+  - CLAUDE.md
+  - AGENTS.md
+  - docs/使用手册.md
+  - test/review.test.ts
+  - test/resident.test.ts
+summary:
+  - 新增 tenon review --daemon：人启动一次，审查台在后台常驻，地址固定，可以加书签
+  - 一个常驻审查台服务本机所有已登记的 Tenon 项目，首页按项目列出待你处理的变更
+  - 项目在运行 tenon init、update、render 时自动登记
+  - tenon review --stop 停止；已在运行时再执行 --daemon 只打印地址
+  - 审查台仍只能由人启动：禁止规则、Codex rules、guard、CLI 检查全部保留
+  - 入口说明改为"审查台由人启动并常驻，Agent 不启动、不访问"，消除 #70 的矛盾
+  - 原来的 tenon review（前台、单项目、每次新令牌）不变
+decisions:
+  - question: 常驻审查台用哪个端口？
+    options: [首次启动时随机选一个空闲端口并记住, 固定 4517（被占用就报错）]
+    recommend: 首次启动时随机选一个空闲端口并记住
+  - question: 开机自启做不做？
+    options: [不做，手册给出 macOS launchd 示例, 做 tenon review --install 自动写入 launchd]
+    recommend: 不做，手册给出 macOS launchd 示例

@@ -10,6 +10,9 @@ import { init } from '../src/init.ts';
 
 export const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 
+// 常驻审查台的状态与项目登记写在 TENON_HOME：测试一律用临时目录，不碰人的 ~/.tenon（子进程继承）
+process.env.TENON_HOME ??= mkdtempSync(join(tmpdir(), 'tenon-home-'));
+
 export function g(dir: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
